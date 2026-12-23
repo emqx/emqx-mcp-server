@@ -30,7 +30,22 @@ jobs:
         with:
           name: python-packages
           path: dist
+      - name: Verify the manually published 0.2.0 release
+        if: github.ref_name == 'v0.2.0'
+        run: |
+          wheel_sha=484015aac5e5729a427aac8e1a14b948168296dcae37ba057544f83fcfe86487
+          source_sha=b43fbfa2dbffe5e0b5090690c17e36e558a38a226a5b867407643ac44a728a62
+          curl -fsS --retry 3 https://pypi.org/pypi/emqx-mcp-server/0.2.0/json -o pypi.json
+          jq -e --arg sha "$source_sha" '.urls[] | select(.packagetype == "sdist" and .yanked == false and .digests.sha256 == $sha)' pypi.json >/dev/null
+          url=$(jq -er --arg sha "$wheel_sha" '.urls[] | select(.packagetype == "bdist_wheel" and .yanked == false and .digests.sha256 == $sha) | .url' pypi.json)
+          curl -fsS --retry 3 "$url" -o published.whl
+          echo "$wheel_sha  published.whl" | sha256sum -c -
+          # Compare installed files and metadata independently of ZIP compression.
+          unzip -q published.whl -d published
+          unzip -q dist/*.whl -d candidate
+          diff -r published candidate
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        if: github.ref_name != 'v0.2.0'
 
   registry:
     needs: pypi
@@ -66,15 +81,15 @@ jobs:
           ./mcp-publisher validate
           ./mcp-publisher login github-oidc
           ./mcp-publisher publish
-      - name: Check existing MCP.so install instructions and show the update
+      - name: Check the MCP.so configuration against the release
         if: always()
         run: |
           cat listing.md >> "$GITHUB_STEP_SUMMARY"
           version=$(jq -er '.version' server.json)
-          if ! curl -fsSL --max-time 15 --max-filesize 5000000 https://mcp.so/servers/emqx-mcp-server -o listing.html; then
+          if ! curl -fsSL --max-time 15 --max-filesize 5000000 'https://mcp.so/servers/emqx-mcp-server?tab=config' -o listing.html; then
             echo "::warning::Could not read the public MCP.so listing. See the directory artifact."
           elif ! grep -Fq "emqx-mcp-server==$version" listing.html || ! grep -Fq 'uvx' listing.html; then
-            echo "::warning::MCP.so install configuration needs review. Use the existing page and the directory artifact."
+            echo "::warning::Check the version in the MCP.so configuration tab against mcp-config.json. The public page may be cached."
           fi
 
   ghcr:

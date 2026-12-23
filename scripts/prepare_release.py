@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "io.github.emqx/emqx-mcp-server"
 REPO = "https://github.com/emqx/emqx-mcp-server"
 LISTING = "https://mcp.so/servers/emqx-mcp-server"
+INSTALL_PIN = re.compile(r"emqx-mcp-server==\d+\.\d+\.\d+")
 
 
 def write_json(path, data):
@@ -62,7 +63,7 @@ def main():
         manifest.update(version=version, description=project["description"])
         manifest["packages"][0]["version"] = version
         write_json(path, manifest)
-        text = re.sub(r"emqx-mcp-server==[\d.]+", f"{package}=={version}", text)
+        text = INSTALL_PIN.sub(f"{package}=={version}", text)
         readme.write_text(text, encoding="utf-8")
 
     marker = f"<!-- mcp-name: {NAME} -->"
@@ -94,10 +95,12 @@ def main():
     )
     config = json.loads(text.split("```json\n", 1)[1].split("```", 1)[0])
     entry = config["mcpServers"]["emqx"]
+    pin = f"{package}=={version}"
     check(
         entry["command"] == "uvx"
-        and entry["args"] == [f"{package}=={version}"]
-        and set(entry["env"]) == env,
+        and entry["args"] == [pin]
+        and set(entry["env"]) == env
+        and set(INSTALL_PIN.findall(text)) == {pin},
         "README install configuration differs from the release",
     )
     if args.wheel:
@@ -119,6 +122,8 @@ def main():
         out = args.output
         out.mkdir(exist_ok=True, parents=True)
         write_json(out / "server.json", manifest)
+        # Public directory examples should never point at a real broker.
+        entry["env"] = {v["name"]: v["placeholder"] for v in variables}
         write_json(out / "mcp-config.json", config)
         inputs = [
             {
@@ -140,10 +145,10 @@ def main():
         (out / "listing.md").write_text(
             f"# {manifest['title']}\n\n{manifest['description']}\n\n"
             f"[Source]({REPO}) · [PyPI](https://pypi.org/project/{package}/{version}/) · "
-            f"[Existing MCP.so listing]({LISTING})\n\n"
-            "Use the existing page's Claim or Feedback control to correct stale ownership or install instructions. "
-            "Replace legacy Smithery install commands with the local stdio configuration below. "
-            "Fetch the five read-only tools without broker credentials. Never submit production credentials.\n\n"
+            f"[MCP.so configuration]({LISTING}?tab=config)\n\n"
+            f"Check that **Server configuration** uses `uvx` with `{pin}`. "
+            "If the pin has changed, paste the JSON below into the existing listing. "
+            "Keep the placeholders and use **Fetch tools** without credentials to verify discovery.\n\n"
             f"```json\n{json.dumps(config, indent=2)}\n```\n",
             encoding="utf-8",
         )

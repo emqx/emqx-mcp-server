@@ -21,18 +21,20 @@
         {
           "name": "EMQX_API_URL",
           "description": "EMQX deployment API base URL including the API path",
-          "placeholder": "https://broker.example.com/api/v5",
+          "placeholder": "https://<your-emqx-host>/api/v5",
           "isRequired": true
         },
         {
           "name": "EMQX_API_KEY",
           "description": "Deployment API key with read-only access",
+          "placeholder": "<your-api-key>",
           "isRequired": true,
           "isSecret": true
         },
         {
           "name": "EMQX_API_SECRET",
           "description": "Deployment API secret",
+          "placeholder": "<your-api-secret>",
           "isRequired": true,
           "isSecret": true
         }
