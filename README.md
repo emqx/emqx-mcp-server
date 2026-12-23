@@ -28,9 +28,9 @@ Add this entry to your client's MCP configuration. **Replace the example URL wit
       "command": "uvx",
       "args": ["emqx-mcp-server==0.2.0"],
       "env": {
-        "EMQX_API_URL": "https://broker.emqx.io/api/v5",
-        "EMQX_API_KEY": "<deployment-api-key>",
-        "EMQX_API_SECRET": "<deployment-api-secret>"
+        "EMQX_API_URL": "https://<your-emqx-host>/api/v5",
+        "EMQX_API_KEY": "<your-api-key>",
+        "EMQX_API_SECRET": "<your-api-secret>"
       }
     }
   }
