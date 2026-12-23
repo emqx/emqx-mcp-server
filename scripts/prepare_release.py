@@ -18,6 +18,8 @@ NAME = "io.github.emqx/emqx-mcp-server"
 REPO = "https://github.com/emqx/emqx-mcp-server"
 LISTING = "https://mcp.so/servers/emqx-mcp-server"
 INSTALL_PIN = re.compile(r"emqx-mcp-server==\d+\.\d+\.\d+")
+IMAGE = "ghcr.io/emqx/emqx-mcp-server"
+IMAGE_PIN = re.compile(rf"{re.escape(IMAGE)}:\d+\.\d+\.\d+")
 
 
 def write_json(path, data):
@@ -59,11 +61,14 @@ def main():
     manifest = json.loads(path.read_text())
     readme = ROOT / "README.md"
     text = readme.read_text(encoding="utf-8")
+    pin = f"{package}=={version}"
+    image = f"{IMAGE}:{version}"
     if args.sync:
         manifest.update(version=version, description=project["description"])
         manifest["packages"][0]["version"] = version
         write_json(path, manifest)
-        text = INSTALL_PIN.sub(f"{package}=={version}", text)
+        text = INSTALL_PIN.sub(pin, text)
+        text = IMAGE_PIN.sub(image, text)
         readme.write_text(text, encoding="utf-8")
 
     marker = f"<!-- mcp-name: {NAME} -->"
@@ -95,12 +100,12 @@ def main():
     )
     config = json.loads(text.split("```json\n", 1)[1].split("```", 1)[0])
     entry = config["mcpServers"]["emqx"]
-    pin = f"{package}=={version}"
     check(
         entry["command"] == "uvx"
         and entry["args"] == [pin]
         and set(entry["env"]) == env
-        and set(INSTALL_PIN.findall(text)) == {pin},
+        and set(INSTALL_PIN.findall(text)) == {pin}
+        and set(IMAGE_PIN.findall(text)) == {image},
         "README install configuration differs from the release",
     )
     if args.wheel:

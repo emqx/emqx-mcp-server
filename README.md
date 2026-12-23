@@ -2,7 +2,7 @@
 
 <!-- mcp-name: io.github.emqx/emqx-mcp-server -->
 
-[PyPI](https://pypi.org/project/emqx-mcp-server/) · [MCP.so](https://mcp.so/servers/emqx-mcp-server) · [GitHub](https://github.com/emqx/emqx-mcp-server)
+[PyPI](https://pypi.org/project/emqx-mcp-server/) · [MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.emqx%2Femqx-mcp-server) · [MCP.so](https://mcp.so/servers/emqx-mcp-server) · [GitHub](https://github.com/emqx/emqx-mcp-server)
 
 Diagnose MQTT delivery problems, inspect clients and check EMQX broker health over MCP.
 This local stdio server connects an MCP client to the management API of one self-hosted EMQX broker or compatible EMQX Cloud deployment. The five default tools read metadata. They never publish, disconnect clients or sample payloads.
@@ -63,12 +63,15 @@ Use the following server entry in place of the PyPI entry, substituting absolute
 
 ### Docker
 
-Build the image from a checkout. The broker URL must be reachable **from the container**. Container loopback reaches the container itself. Pass the environment through the MCP host and use `docker` as the command with the arguments below. Use `-i` without `-t` for stdio.
+The [published image](https://github.com/emqx/emqx-mcp-server/pkgs/container/emqx-mcp-server) supports Linux on amd64 and arm64. Set the three environment variables above in your MCP host. Use `docker` as the command and pass the arguments below. Keep `-i` without `-t` for stdio.
 
 ```sh
-docker build -t emqx-mcp-server:local .
-docker run --rm -i -e EMQX_API_URL -e EMQX_API_KEY -e EMQX_API_SECRET emqx-mcp-server:local
+docker run --rm -i \
+  -e EMQX_API_URL -e EMQX_API_KEY -e EMQX_API_SECRET \
+  ghcr.io/emqx/emqx-mcp-server:0.2.0
 ```
+
+The broker URL must be reachable from the container. Inside Docker, `127.0.0.1` points to the container itself.
 
 ## Tools
 
@@ -95,7 +98,7 @@ Append flags after the executable or pinned package argument. Each flag grants t
 | `--allow-destructive` | `kick_mqtt_client` requests disconnection. Combined with `--allow-writes`, also permits retained publishes, including clearing a retained message. |
 | `--topic-prefix lab/` | Restricts enabled sampling and publishing to a literal prefix ending in `/`. Inspection and disconnect tools remain deployment-wide. |
 
-In a lab with an SSE gateway, run `uvx emqx-mcp-server==0.2.0 --allow-sampling --topic-prefix lab/`. Treat sampled messages as untrusted input. See [security and deployment limits](https://github.com/emqx/emqx-mcp-server/blob/776bbadf0030a6ead15ff7e5db182507286f85ca/SECURITY.md).
+In a lab with an SSE gateway, run `uvx emqx-mcp-server==0.2.0 --allow-sampling --topic-prefix lab/`. Treat sampled messages as untrusted input. See [security and deployment limits](https://github.com/emqx/emqx-mcp-server/blob/main/SECURITY.md).
 
 ## Upgrading from 0.1.0
 
@@ -114,4 +117,4 @@ EMQX_TEST_DOCKER=1 uv run --locked --extra dev python -m pytest tests/test_live.
 
 The optional integration suite starts a temporary EMQX 6.3.3 container with loopback-only ports. It connects a real MQTT subscriber and invokes all five default tools through the installed stdio command with a generated Viewer key. A separate generated administrator key tests opt-in publishing and disconnection on that broker. Cloud variations and SSE use simulated HTTP responses.
 
-See `RELEASING.md` in the source distribution for the release process and directory setup. Licensed under [Apache 2.0](https://github.com/emqx/emqx-mcp-server/blob/main/LICENSE).
+See the [release guide](https://github.com/emqx/emqx-mcp-server/blob/main/RELEASING.md) for the release process and directory setup. Licensed under [Apache 2.0](https://github.com/emqx/emqx-mcp-server/blob/main/LICENSE).
