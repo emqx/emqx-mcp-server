@@ -52,7 +52,7 @@ build-backend = "hatchling.build"
 include = [
     "/src", "/tests", "/scripts", "/server.json", "/uv.lock",
     "/README.md", "/SECURITY.md", "/RELEASING.md", "/LICENSE",
-    "/.env.example", "/Dockerfile", "/.dockerignore", "/smithery.yaml",
+    "/.env.example", "/Dockerfile", "/.dockerignore",
 ]
 
 [tool.pytest.ini_options]
