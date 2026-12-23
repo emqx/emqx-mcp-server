@@ -4,26 +4,9 @@
 
 [0.2.0](https://pypi.org/project/emqx-mcp-server/0.2.0/) was published from a local build on 23 December 2026 under [EMQ's PyPI organization](https://pypi.org/org/emq/). Commit `5a8e4d94` records the source snapshot and the verified SHA-256 digests of the wheel and source archive. The [MCP.so configuration](https://mcp.so/servers/emqx-mcp-server?tab=config) uses `uvx` with that version pinned.
 
-The local upload did not publish a GitHub Release, container image or official MCP Registry entry. To publish those, create and publish a GitHub Release for `v0.2.0` from a commit containing the updated [release workflow](.github/workflows/release.yml). It checks the original PyPI digests and compares the unpacked wheel with the CI build before proceeding to GHCR and the registry. Never re-upload 0.2.0. If the wheel contents change, release a new version.
-
 ## Automated publishing
 
 The trigger is a **published, non-prerelease GitHub Release** in `emqx/emqx-mcp-server`. A push, tag alone, draft release, prerelease, pull request or manual CI run does not publish packages.
-
-### One-time setup
-
-1. In [GitHub environments](https://github.com/emqx/emqx-mcp-server/settings/environments), configure `pypi` and `mcp-registry`. Restrict both to release tags matching `v*`. Protect tag creation with a repository ruleset and limit it to release maintainers. Configure required reviewers if the organization wants a manual approval step.
-2. Before the next PyPI upload, check **Manage project → Publishing** on the existing `emqx-mcp-server` project. Configure a [GitHub Trusted Publisher](https://docs.pypi.org/trusted-publishers/adding-a-publisher/) with the following values.
-
-   | Field | Value |
-   | --- | --- |
-   | GitHub owner | `emqx` |
-   | Repository | `emqx-mcp-server` |
-   | Workflow filename | `release.yml` |
-   | Environment | `pypi` |
-
-3. Confirm the repository can publish packages to GHCR. If the image already exists, grant this repository Actions access to it. After the first publish, check [package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility) and set it to public for anonymous pulls.
-4. The official MCP Registry uses [GitHub OIDC](https://modelcontextprotocol.io/registry/github-actions) for `io.github.emqx/emqx-mcp-server`. Leave the matching `mcp-name` comment in the README. The registry checks the [PyPI description for ownership](https://modelcontextprotocol.io/registry/package-types). No PyPI token, MCP personal access token or EMQX broker secret belongs in Actions.
 
 ## Prepare and test a release
 
