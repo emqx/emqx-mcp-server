@@ -6,7 +6,10 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
+from queue import Empty, SimpleQueue
 
 import httpx
 import paho.mqtt.client as mqtt
@@ -20,6 +23,13 @@ pytestmark = pytest.mark.skipif(
 
 def docker(*args: str) -> str:
     return subprocess.check_output(["docker", *args], text=True).strip()
+
+
+@dataclass
+class LiveBroker:
+    mqtt_port: int
+    viewer: dict[str, str] = field(repr=False)
+    writer: dict[str, str] = field(repr=False)
 
 
 @pytest.fixture(scope="module")
@@ -60,7 +70,7 @@ def broker(tmp_path_factory):
                 time.sleep(1)
             else:
                 pytest.fail("Isolated EMQX broker did not become ready")
-        yield (
+        yield LiveBroker(
             mqtt_port,
             {"EMQX_API_URL": url, "EMQX_API_KEY": key, "EMQX_API_SECRET": secret},
             {"EMQX_API_URL": url, "EMQX_API_KEY": writer, "EMQX_API_SECRET": password},
@@ -69,18 +79,46 @@ def broker(tmp_path_factory):
         docker("stop", "-t", "5", container)
 
 
-async def test_viewer_diagnoses_live_session_over_stdio(broker):
-    mqtt_port, env, _ = broker
-    sub = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="mcp-test")
-    ready = threading.Event()
-    sub.on_subscribe = lambda *_: ready.set()
-    sub.connect("127.0.0.1", mqtt_port)
+@contextmanager
+def subscriber(port: int, client_id: str, topic: str):
+    sub = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id)
+    ready = SimpleQueue()
+
+    def on_connect(client, userdata, flags, reason, properties):
+        # The HTTP API can be ready before MQTT. Subscribe on every successful
+        # CONNACK so a reconnect during startup cannot lose the subscription.
+        if reason.is_failure:
+            ready.put(f"Connection rejected: {reason}")
+            return
+        rc, _ = client.subscribe(topic, qos=1)
+        if rc != mqtt.MQTT_ERR_SUCCESS:
+            ready.put(f"Subscribe failed: {mqtt.error_string(rc)}")
+
+    def on_subscribe(client, userdata, mid, reasons, properties):
+        ready.put(None if reasons == [1] else f"Expected QoS 1, got {reasons}")
+
+    sub.on_connect = on_connect
+    sub.on_subscribe = on_subscribe
+    sub.connect_async("127.0.0.1", port)
     sub.loop_start()
     try:
-        sub.subscribe("factory/+/temp", qos=1)
-        assert ready.wait(10)
+        try:
+            error = ready.get(timeout=10)
+        except Empty:
+            pytest.fail(f"No SUBACK for {topic!r} (connected={sub.is_connected()})")
+        if error:
+            pytest.fail(f"{client_id}: {error}")
+        yield sub
+    finally:
+        sub.disconnect()
+        sub.loop_stop()
+
+
+async def test_viewer_diagnoses_live_session_over_stdio(broker):
+    with subscriber(broker.mqtt_port, "mcp-test", "factory/+/temp"):
         executable = str(Path(sys.executable).with_name("emqx-mcp-server"))
-        async with Client(StdioServerParameters(command=executable, env=env)) as client:
+        transport = StdioServerParameters(command=executable, env=broker.viewer)
+        async with Client(transport) as client:
 
             async def call(name, **args):
                 result = await client.call_tool(name, args)
@@ -104,37 +142,18 @@ async def test_viewer_diagnoses_live_session_over_stdio(broker):
                 )
                 assert diag["matching_count"] == count
                 assert not diag["unavailable"]
-    finally:
-        sub.disconnect()
-        sub.loop_stop()
 
 
 async def test_opt_in_publish_and_disconnect(broker):
-    mqtt_port, _, env = broker
-    sub = mqtt.Client(
-        mqtt.CallbackAPIVersion.VERSION2,
-        client_id="mcp-receiver",
-        reconnect_on_failure=False,
-    )
-    ready, received, disconnected = (
-        threading.Event(),
-        threading.Event(),
-        threading.Event(),
-    )
-    sub.on_subscribe = lambda *_: ready.set()
-    sub.on_disconnect = lambda *_: disconnected.set()
-    sub.on_message = lambda client, userdata, msg: (
-        received.set() if msg.payload == b"hello" else None
-    )
-    sub.connect("127.0.0.1", mqtt_port)
-    sub.loop_start()
-    try:
-        sub.subscribe("lab/probe", qos=1)
-        assert ready.wait(10)
+    with subscriber(broker.mqtt_port, "mcp-receiver", "lab/probe") as sub:
+        received = threading.Event()
+        sub.on_message = lambda client, userdata, msg: (
+            received.set() if msg.payload == b"hello" else None
+        )
         transport = StdioServerParameters(
             command=str(Path(sys.executable).with_name("emqx-mcp-server")),
             args=["--allow-writes", "--allow-destructive", "--topic-prefix", "lab/"],
-            env=env,
+            env=broker.writer,
         )
         async with Client(transport) as client:
             result = await client.call_tool(
@@ -143,11 +162,10 @@ async def test_opt_in_publish_and_disconnect(broker):
             )
             assert not result.is_error, result.content
             assert received.wait(5)
+            disconnected = threading.Event()
+            sub.on_disconnect = lambda *_: disconnected.set()
             result = await client.call_tool(
                 "kick_mqtt_client", {"clientid": "mcp-receiver"}
             )
             assert not result.is_error, result.content
             assert disconnected.wait(5)
-    finally:
-        sub.disconnect()
-        sub.loop_stop()
