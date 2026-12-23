@@ -7,6 +7,8 @@ import sys
 import zipfile
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "prepare_release.py"
 
@@ -41,7 +43,14 @@ def test_release_handoff(tmp_path):
     assert pin in listing and json.dumps(config, indent=2) in listing
 
 
-def test_sync_updates_all_readme_install_commands(tmp_path):
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uvx emqx-mcp-server=={version} --version",
+        "ghcr.io/emqx/emqx-mcp-server:{version}",
+    ],
+)
+def test_sync_updates_all_readme_install_commands(tmp_path, command):
     script = tmp_path / "scripts" / SCRIPT.name
     script.parent.mkdir()
     shutil.copyfile(SCRIPT, script)
@@ -50,9 +59,9 @@ def test_sync_updates_all_readme_install_commands(tmp_path):
     readme = tmp_path / "README.md"
     original = readme.read_text()
     version = json.loads((tmp_path / "server.json").read_text())["version"]
-    command = f"uvx emqx-mcp-server=={version} --version"
-    assert command in original
-    readme.write_text(original.replace(command, "uvx emqx-mcp-server==0.0.0 --version"))
+    current = command.format(version=version)
+    assert current in original
+    readme.write_text(original.replace(current, command.format(version="0.0.0")))
     result = subprocess.run([sys.executable, script], capture_output=True)
     assert result.returncode and b"README install configuration" in result.stderr
     subprocess.run([sys.executable, script, "--sync"], check=True)
