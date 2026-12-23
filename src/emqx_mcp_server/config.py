@@ -1,61 +1,66 @@
-"""
-Configuration Module for EMQX MCP Server
+"""Operator configuration. Tool arguments can never change the broker or its credentials."""
 
-This module loads configuration parameters from environment variables,
-specifically for connecting to the EMQX Cloud or self-hosted EMQX API.
-"""
-
+import ipaddress
 import os
-from dataclasses import dataclass
-from dotenv import load_dotenv
-
-# Load environment variables from .env file if it exists
-load_dotenv()
+from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
 class EMQXConfig:
-    """EMQX API configuration."""
     api_url: str
-    api_key: str
-    api_secret: str
+    api_key: str = field(repr=False)
+    api_secret: str = field(repr=False)
+    allow_insecure_http: bool = False
 
     def validate(self) -> None:
-        """Validate that all required configuration is present.
-
-        Raises:
-            ValueError: If any required configuration is missing.
-        """
-        missing = []
-        if not self.api_url:
-            missing.append("EMQX_API_URL")
-        if not self.api_key:
-            missing.append("EMQX_API_KEY")
-        if not self.api_secret:
-            missing.append("EMQX_API_SECRET")
+        missing = [
+            name
+            for name, value in (
+                ("EMQX_API_URL", self.api_url),
+                ("EMQX_API_KEY", self.api_key),
+                ("EMQX_API_SECRET", self.api_secret),
+            )
+            if not value.strip()
+        ]
         if missing:
             raise ValueError(
-                f"Missing required environment variables: {', '.join(missing)}. "
-                "Please set them in your environment or .env file."
+                f"Missing required environment variables: {', '.join(missing)}."
             )
+        try:
+            url = urlsplit(self.api_url)
+            host = url.hostname
+            port = url.port
+        except ValueError:
+            raise ValueError("Invalid EMQX_API_URL hostname or port.") from None
+        if (
+            url.scheme not in ("https", "http")
+            or not host
+            or port == 0
+            or url.username is not None
+            or url.query
+            or url.fragment
+            or "\\" in self.api_url
+            or any(c.isspace() for c in self.api_url)
+        ):
+            raise ValueError(
+                "Use an HTTP(S) EMQX_API_URL without credentials, query or fragment."
+            )
+        if url.scheme == "http" and not self.allow_insecure_http:
+            try:
+                local = ipaddress.ip_address(host).is_loopback
+            except ValueError:
+                local = host == "localhost"
+            if not local:
+                raise ValueError(
+                    "Use HTTPS for remote brokers or explicitly enable --allow-insecure-http."
+                )
 
 
-def load_config() -> EMQXConfig:
-    """Load configuration from environment variables."""
+def load_config(*, allow_insecure_http: bool = False) -> EMQXConfig:
     return EMQXConfig(
-        api_url=os.getenv("EMQX_API_URL", ""),
+        api_url=os.getenv("EMQX_API_URL", "").rstrip("/"),
         api_key=os.getenv("EMQX_API_KEY", ""),
         api_secret=os.getenv("EMQX_API_SECRET", ""),
+        allow_insecure_http=allow_insecure_http,
     )
-
-
-# Module-level backward-compatible aliases
-_config = load_config()
-EMQX_API_URL = _config.api_url
-EMQX_API_KEY = _config.api_key
-EMQX_API_SECRET = _config.api_secret
-
-
-def validate_config() -> None:
-    """Validate the module-level configuration."""
-    _config.validate()

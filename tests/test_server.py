@@ -1,81 +1,97 @@
-"""Tests for the EMQXMCPServer module."""
+"""Use the MCP SDK's in-process and subprocess clients, including the wire error flag."""
 
-from unittest.mock import patch, MagicMock, AsyncMock
+import json
+import sys
+from pathlib import Path
 
-from emqx_mcp_server.server import EMQXMCPServer
+import httpx
+import pytest
+from mcp import Client, StdioServerParameters
+
+from emqx_mcp_server import EMQXMCPServer
+from .conftest import URL
+
+READ = {
+    "list_mqtt_clients",
+    "get_mqtt_client",
+    "get_mqtt_broker_health",
+    "list_mqtt_subscriptions",
+    "diagnose_mqtt_delivery",
+}
 
 
-class TestEMQXMCPServer:
-    """Tests for EMQXMCPServer initialization and lifecycle."""
+@pytest.mark.parametrize(
+    "flag,extra",
+    [
+        (None, None),
+        ("--allow-sampling", "subscribe_mqtt_topic"),
+        ("--allow-writes", "publish_mqtt_message"),
+        ("--allow-destructive", "kick_mqtt_client"),
+    ],
+)
+async def test_stdio_discovery_without_credentials(flag, extra):
+    executable = str(Path(sys.executable).with_name("emqx-mcp-server"))
+    transport = StdioServerParameters(
+        command=executable, args=[flag] if flag else [], env={}
+    )
+    async with Client(transport) as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        assert set(tools) == READ | ({extra} if extra else set())
+        assert tools["diagnose_mqtt_delivery"].input_schema["required"] == [
+            "clientid",
+            "topic",
+        ]
+        for name, tool in tools.items():
+            assert tool.input_schema["additionalProperties"] is False
+            assert "request" not in tool.input_schema["properties"]
+            assert tool.annotations.read_only_hint == (
+                name in READ or name == "subscribe_mqtt_topic"
+            )
+            assert tool.annotations.destructive_hint != tool.annotations.read_only_hint
+        result = await client.call_tool("get_mqtt_client", {"clientid": "a"})
+        assert result.is_error and "EMQX_API_URL" in result.content[0].text
 
-    @patch("emqx_mcp_server.server.FastMCP")
-    @patch("emqx_mcp_server.server.validate_config")
-    def test_server_init(self, mock_validate, mock_fastmcp):
-        """Test that server initializes and validates config."""
-        server = EMQXMCPServer()
-        mock_validate.assert_called_once()
-        mock_fastmcp.assert_called_once()
-        call_args = mock_fastmcp.call_args
-        assert call_args[0][0] == "emqx_mcp_server"
-        assert "lifespan" in call_args[1]
 
-    @patch("emqx_mcp_server.server.FastMCP")
-    @patch("emqx_mcp_server.server.validate_config")
-    def test_shared_client_created(self, mock_validate, mock_fastmcp):
-        """Test that a shared EMQXClient is created."""
-        server = EMQXMCPServer()
-        assert server._emqx_client is not None
+@pytest.mark.parametrize(
+    "name", ["subscribe_mqtt_topic", "publish_mqtt_message", "kick_mqtt_client"]
+)
+async def test_unregistered_direct_call_fails(client, respx_mock, name):
+    result = await client.call_tool(
+        name, {"clientid": "a", "topic": "a", "payload": "hi"}
+    )
+    assert result.is_error and "unavailable" in result.content[0].text
+    assert not respx_mock.calls
 
-    @patch("emqx_mcp_server.server.FastMCP")
-    @patch("emqx_mcp_server.server.validate_config")
-    def test_tool_classes_share_client(self, mock_validate, mock_fastmcp):
-        """Test that both tool classes receive the same EMQXClient instance."""
-        with patch("emqx_mcp_server.server.EMQXMessageTools") as MockMsgTools, \
-             patch("emqx_mcp_server.server.EMQXClientTools") as MockClientTools:
-            server = EMQXMCPServer()
-            # Both tool classes should receive the same client instance
-            msg_client = MockMsgTools.call_args[1].get("emqx_client") or MockMsgTools.call_args[0][1]
-            cli_client = MockClientTools.call_args[1].get("emqx_client") or MockClientTools.call_args[0][1]
-            assert msg_client is cli_client
-            assert msg_client is server._emqx_client
 
-    @patch("emqx_mcp_server.server.FastMCP")
-    @patch("emqx_mcp_server.server.validate_config")
-    def test_validate_config_failure_raises(self, mock_validate, mock_fastmcp):
-        """Test that server raises when config validation fails."""
-        mock_validate.side_effect = ValueError("Missing required environment variables")
-        import pytest
-        with pytest.raises(ValueError, match="Missing required"):
-            EMQXMCPServer()
+async def test_lifespan_and_redaction(test_config, respx_mock):
+    server = EMQXMCPServer(test_config)
+    respx_mock.get(URL + "/clients/a").respond(
+        json={
+            "clientid": "a",
+            "connected": True,
+            "username": "test-secret/test-key",
+            "auth_payload": "private",
+            "password": "private",
+        }
+    )
+    async with Client(server.mcp) as session:
+        result = await session.call_tool("get_mqtt_client", {"clientid": "a"})
+        assert result.structured_content == json.loads(result.content[0].text)
+        assert result.structured_content == {
+            "clientid": "a",
+            "connected": True,
+            "username": "[redacted]/[redacted]",
+        }
+        connection = server.broker.api._client
+        assert not connection.is_closed
+    assert connection.is_closed
 
-    @patch("emqx_mcp_server.server.FastMCP")
-    @patch("emqx_mcp_server.server.validate_config")
-    async def test_lifespan_cleanup(self, mock_validate, mock_fastmcp):
-        """Test that lifespan context manager calls client.close()."""
-        server = EMQXMCPServer()
-        server._emqx_client = MagicMock()
-        server._emqx_client.close = AsyncMock()
 
-        # Extract the lifespan from the FastMCP constructor call
-        # The lifespan is passed as a keyword argument
-        call_kwargs = mock_fastmcp.call_args
-        lifespan_arg = call_kwargs[1].get("lifespan") or call_kwargs[0][1] if len(call_kwargs[0]) > 1 else call_kwargs[1]["lifespan"]
-
-        # We need to test the actual lifespan defined in __init__
-        # Since it captures self._emqx_client at define time, we need to
-        # invoke the original lifespan. Let's re-patch and test.
-        # The lifespan captures server._emqx_client via closure on self.
-        # Actually the lifespan is defined inline and captures self._emqx_client
-        # via the instance attribute. Let's just verify close is callable.
-        # To properly test the lifespan, we need to capture it before mocking.
-
-        # Re-create server without mocking _emqx_client and capture the lifespan
-        mock_fastmcp.reset_mock()
-        server2 = EMQXMCPServer()
-        server2._emqx_client.close = AsyncMock()
-
-        # Get the lifespan passed to FastMCP
-        lifespan_fn = mock_fastmcp.call_args[1]["lifespan"]
-        async with lifespan_fn(None):
-            pass
-        server2._emqx_client.close.assert_called_once()
+async def test_missing_permission_is_mcp_error(client, respx_mock, caplog):
+    respx_mock.get(URL + "/clients/a").mock(
+        return_value=httpx.Response(403, text="proxy leaked test-secret")
+    )
+    result = await client.call_tool("get_mqtt_client", {"clientid": "a"})
+    assert result.is_error
+    assert "403" in result.content[0].text
+    assert "test-secret" not in str(result) + caplog.text

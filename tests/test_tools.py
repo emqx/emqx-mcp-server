@@ -1,336 +1,237 @@
-"""Tests for the MCP tool handlers."""
+import json
 
 import pytest
-from unittest.mock import AsyncMock, patch, MagicMock
+from mcp import Client
 
-from emqx_mcp_server.tools.emqx_message_tools import EMQXMessageTools
-from emqx_mcp_server.tools.emqx_client_tools import EMQXClientTools
-
-
-@pytest.fixture
-def mock_mcp():
-    """Create a mock MCP server that captures registered tools."""
-    mcp = MagicMock()
-    registered = {}
-
-    def tool_decorator(name, description):
-        def decorator(func):
-            registered[name] = func
-            return func
-        return decorator
-
-    mcp.tool = tool_decorator
-    mcp._registered = registered
-    return mcp
+from emqx_mcp_server import EMQXMCPServer
+from emqx_mcp_server.tools.emqx_client_tools import matches
+from .conftest import URL
 
 
-@pytest.fixture
-def message_tools(logger, mock_mcp):
-    """Create EMQXMessageTools with mocked dependencies."""
-    with patch("emqx_mcp_server.tools.emqx_message_tools.EMQXClient") as MockClient:
-        tools = EMQXMessageTools(logger)
-        tools.emqx_client = MockClient(logger)
-        tools.register_tools(mock_mcp)
-        return mock_mcp._registered, tools
+@pytest.mark.parametrize(
+    "filter_,topic,expected",
+    [
+        ("a/b", "a/b", True),
+        ("a/b", "a/b/", False),
+        ("a/b", "a/B", False),
+        ("a/#", "a", True),
+        ("a/+", "a", False),
+        ("a/+", "a/", True),
+        ("+/+", "/b", True),
+        ("#", "$SYS/a", False),
+        ("+/a", "$SYS/a", False),
+        ("$SYS/#", "$SYS/a", True),
+        ("$share/g/#", "$SYS", False),
+        ("$share/g/s/+", "s/42", True),
+        ("$queue/s/#", "s", True),
+        ("a/+/z", "a/b/c/z", False),
+        ("a/#/z", "a/b/z", False),
+    ],
+)
+def test_subscription_matching(filter_, topic, expected):
+    assert matches(filter_, topic) is expected
 
 
-@pytest.fixture
-def client_tools(logger, mock_mcp):
-    """Create EMQXClientTools with mocked dependencies."""
-    with patch("emqx_mcp_server.tools.emqx_client_tools.EMQXClient") as MockClient:
-        tools = EMQXClientTools(logger)
-        tools.emqx_client = MockClient(logger)
-        tools.register_tools(mock_mcp)
-        return mock_mcp._registered, tools
+@pytest.mark.parametrize(
+    "name,args",
+    [
+        ("get_mqtt_client", {}),
+        ("get_mqtt_client", {"clientid": ""}),
+        ("get_mqtt_client", {"clientid": ".."}),
+        ("kick_mqtt_client", {"clientid": "."}),
+        ("kick_mqtt_client", {}),
+        ("kick_mqtt_client", {"clientid": ""}),
+        ("list_mqtt_clients", {"request": {"username": "ops"}}),
+        ("list_mqtt_clients", {"limit": 101}),
+        ("list_mqtt_clients", {"page": 0}),
+        ("list_mqtt_clients", {"limit": True}),
+        ("list_mqtt_clients", {"clean_start": "false"}),
+        ("diagnose_mqtt_delivery", {"topic": "a/#", "clientid": "device"}),
+        ("publish_mqtt_message", {"topic": "lab/test"}),
+        ("publish_mqtt_message", {"topic": "", "payload": "data"}),
+        ("publish_mqtt_message", {"topic": "lab/+", "payload": "data"}),
+        ("publish_mqtt_message", {"topic": "other/a", "payload": "data"}),
+        ("subscribe_mqtt_topic", {}),
+        ("subscribe_mqtt_topic", {"topic": ""}),
+        ("subscribe_mqtt_topic", {"topic": "#"}),
+        ("subscribe_mqtt_topic", {"topic": "lab/x+"}),
+        ("subscribe_mqtt_topic", {"topic": "lab/#/x"}),
+        *[
+            ("publish_mqtt_message", {"topic": "lab/t", "payload": "data", "qos": q})
+            for q in (-1, 3, None, "1", False)
+        ],
+        *[
+            ("subscribe_mqtt_topic", {"topic": "lab/a", "duration": d})
+            for d in (-1, 0, 301, "10")
+        ],
+        *[
+            ("subscribe_mqtt_topic", {"topic": "lab/a", "max_messages": m})
+            for m in (-1, 0, 1001, "1")
+        ],
+    ],
+)
+async def test_invalid_args_never_reach_broker(operator, respx_mock, name, args):
+    result = await operator.call_tool(name, args)
+    assert result.is_error and not respx_mock.calls
 
 
-class TestPublishMqttMessage:
-    """Tests for the publish_mqtt_message tool."""
+async def test_find_sessions(client, respx_mock):
+    route = respx_mock.get(URL + "/clients").respond(
+        json={
+            "data": [{"clientid": "c", "password": "ignore"}],
+            "meta": {"hasnext": True},
+        }
+    )
+    result = await client.call_tool(
+        "list_mqtt_clients",
+        {"like_clientid": "c", "conn_state": "connected", "clean_start": False},
+    )
+    assert result.structured_content == {
+        "data": [{"clientid": "c"}],
+        "meta": {"hasnext": True},
+        "truncated": False,
+    }
+    assert dict(route.calls[0].request.url.params) == {
+        "page": "1",
+        "limit": "20",
+        "like_clientid": "c",
+        "conn_state": "connected",
+        "clean_start": "false",
+    }
 
-    async def test_publish_success(self, message_tools):
-        tools, instance = message_tools
-        publish = tools["publish_mqtt_message"]
-        instance.emqx_client.publish_message = AsyncMock(return_value={"id": "msg-1"})
 
-        result = await publish({"topic": "test/topic", "payload": "hello", "qos": 1})
-        assert result == {"id": "msg-1"}
-        instance.emqx_client.publish_message.assert_called_once_with(
-            topic="test/topic", payload="hello", qos=1, retain=False
+async def test_list_subscriptions(client, respx_mock):
+    route = respx_mock.get(URL + "/subscriptions").respond(
+        json={"data": [{"topic": "x/+"}, {"topic": "y"}]}
+    )
+    result = await client.call_tool(
+        "list_mqtt_subscriptions", {"page": 2, "limit": 1, "topic": "x/+"}
+    )
+    assert result.structured_content["data"] == [{"topic": "x/+"}]
+    assert result.structured_content["truncated"]
+    assert dict(route.calls[0].request.url.params) == {
+        "page": "2",
+        "limit": "1",
+        "topic": "x/+",
+    }
+
+
+async def test_diagnose_shared_and_drops(client, respx_mock):
+    respx_mock.get(URL + "/clients/c").respond(
+        json={
+            "clientid": "c",
+            "connected": True,
+            "mqueue_len": 7,
+            "mqueue_dropped": 2,
+            "inflight_cnt": 1,
+            "inflight_max": 1,
+        }
+    )
+    respx_mock.get(URL + "/clients/c/subscriptions").respond(
+        json=[{"topic": "$share/g/line/#", "qos": 0, "nl": 1}, {"topic": "line2/+"}]
+    )
+    alarms = respx_mock.get(URL + "/alarms").respond(
+        json={"data": [{"name": "busy", "details": {"secret": "private"}}]}
+    )
+    result = await client.call_tool(
+        "diagnose_mqtt_delivery", {"clientid": "c", "topic": "line/1"}
+    )
+    data = result.structured_content
+    assert data["matching_count"] == 1 and data["subscriptions_checked"] == 2
+    assert data["matching_subscriptions"][0]["qos"] == 0
+    assert data["active_alarms"]["data"] == [{"name": "busy"}]
+    assert alarms.calls[0].request.url.params["activated"] == "true"
+    for word in ("Shared", "queued", "Cumulative", "Inflight", "QoS 0", "No Local"):
+        assert word in str(data["findings"])
+    assert data["observed_at"] and not data["unavailable"]
+
+
+async def test_offline_and_cloud_response_shape(client, respx_mock):
+    respx_mock.get(URL + "/clients/a").respond(
+        json={"data": {"clientid": "a", "connected": False}}
+    )
+    respx_mock.get(URL + "/clients/a/subscriptions").respond(json={"data": []})
+    respx_mock.get(URL + "/alarms").respond(403)
+    result = await client.call_tool(
+        "diagnose_mqtt_delivery", {"clientid": "a", "topic": "line/1"}
+    )
+    data = result.structured_content
+    assert "offline" in str(data["findings"])
+    assert "No matching" in str(data["findings"])
+    assert "403" in data["unavailable"]["active_alarms"]
+
+
+@pytest.mark.parametrize("subscriptions", [None, {"data": [{}]}])
+async def test_unavailable_evidence_is_not_negative_evidence(
+    client, respx_mock, subscriptions
+):
+    respx_mock.get(URL + "/clients/a").respond(
+        json={"clientid": "a", "connected": True}
+    )
+    respx_mock.get(URL + "/clients/a/subscriptions").respond(
+        404 if subscriptions is None else 200, json=subscriptions
+    )
+    respx_mock.get(URL + "/alarms").respond(403)
+    result = await client.call_tool(
+        "diagnose_mqtt_delivery", {"clientid": "a", "topic": "x"}
+    )
+    data = result.structured_content
+    assert set(data["unavailable"]) == {"subscriptions", "active_alarms"}
+    assert "matching_count" not in data and "No matching" not in str(data["findings"])
+
+
+@pytest.mark.parametrize("nodes,alarms", [(200, 403), (404, 200), (403, 403)])
+async def test_partial_cluster_snapshot(client, respx_mock, nodes, alarms):
+    respx_mock.get(URL + "/nodes").respond(
+        nodes, json=[{"node": "a", "sys_path": "private"}]
+    )
+    respx_mock.get(URL + "/alarms").respond(alarms, json={"data": []})
+    result = await client.call_tool("get_mqtt_broker_health")
+    assert result.is_error == (nodes == alarms == 403)
+    if not result.is_error:
+        assert len(result.structured_content["unavailable"]) == 1
+        assert "private" not in str(result)
+
+
+async def test_opt_in_publish(operator, respx_mock):
+    route = respx_mock.post(URL + "/publish").respond(json={"id": "abc"})
+    args = {"topic": "lab/a", "payload": "", "retain": True, "qos": 2}
+    result = await operator.call_tool("publish_mqtt_message", args)
+    assert result.structured_content == {"id": "abc"}
+    assert json.loads(route.calls[0].request.content) == args
+
+
+async def test_retained_publish_requires_both_flags(test_config, respx_mock):
+    async with Client(EMQXMCPServer(test_config, allow_writes=True).mcp) as client:
+        args = {"topic": "lab/a", "payload": "x"}
+        result = await client.call_tool(
+            "publish_mqtt_message", {**args, "retain": True}
         )
-
-    async def test_publish_missing_topic(self, message_tools):
-        tools, _ = message_tools
-        publish = tools["publish_mqtt_message"]
-
-        result = await publish({"payload": "hello"})
-        assert "error" in result
-        assert "topic" in result["error"]
-
-    async def test_publish_missing_payload(self, message_tools):
-        tools, _ = message_tools
-        publish = tools["publish_mqtt_message"]
-
-        result = await publish({"topic": "test/topic"})
-        assert "error" in result
-        assert "payload" in result["error"]
-
-    async def test_publish_invalid_qos(self, message_tools):
-        tools, _ = message_tools
-        publish = tools["publish_mqtt_message"]
-
-        result = await publish({"topic": "test/topic", "payload": "hello", "qos": 3})
-        assert "error" in result
-        assert "QoS" in result["error"]
-
-    async def test_publish_default_qos_and_retain(self, message_tools):
-        tools, instance = message_tools
-        publish = tools["publish_mqtt_message"]
-        instance.emqx_client.publish_message = AsyncMock(return_value={})
-
-        await publish({"topic": "t", "payload": "p"})
-        instance.emqx_client.publish_message.assert_called_once_with(
-            topic="t", payload="p", qos=0, retain=False
-        )
-
-    async def test_publish_returns_dict_on_error(self, message_tools):
-        """Verify the bug fix: error returns must be dicts, not strings."""
-        tools, _ = message_tools
-        publish = tools["publish_mqtt_message"]
-
-        result = await publish({})
-        assert isinstance(result, dict)
-        assert "error" in result
-
-    async def test_publish_empty_topic(self, message_tools):
-        """Test that empty string topic returns error."""
-        tools, _ = message_tools
-        publish = tools["publish_mqtt_message"]
-
-        result = await publish({"topic": "", "payload": "hello"})
-        assert "error" in result
-        assert "topic" in result["error"]
-
-    async def test_publish_qos_string(self, message_tools):
-        """Test that QoS as string '1' fails validation (type confusion)."""
-        tools, _ = message_tools
-        publish = tools["publish_mqtt_message"]
-
-        result = await publish({"topic": "test/topic", "payload": "hello", "qos": "1"})
-        assert "error" in result
-        assert "QoS" in result["error"]
-
-    async def test_publish_qos_negative(self, message_tools):
-        """Test that QoS -1 fails validation."""
-        tools, _ = message_tools
-        publish = tools["publish_mqtt_message"]
-
-        result = await publish({"topic": "test/topic", "payload": "hello", "qos": -1})
-        assert "error" in result
-        assert "QoS" in result["error"]
-
-    async def test_publish_qos_none(self, message_tools):
-        """Test that QoS None fails validation."""
-        tools, _ = message_tools
-        publish = tools["publish_mqtt_message"]
-
-        result = await publish({"topic": "test/topic", "payload": "hello", "qos": None})
-        assert "error" in result
-        assert "QoS" in result["error"]
+        assert result.is_error and "allow-destructive" in str(result)
+        assert not respx_mock.calls
+        route = respx_mock.post(URL + "/publish").respond(202, json={"reason_code": 16})
+        result = await client.call_tool("publish_mqtt_message", args)
+        assert result.structured_content["status"] == "no_matching_subscribers"
+        assert json.loads(route.calls[0].request.content) == {
+            **args,
+            "qos": 0,
+            "retain": False,
+        }
 
 
-class TestListMqttClients:
-    """Tests for the list_mqtt_clients tool."""
-
-    async def test_list_defaults(self, client_tools):
-        tools, instance = client_tools
-        list_clients = tools["list_mqtt_clients"]
-        instance.emqx_client.list_clients = AsyncMock(
-            return_value={"data": [], "meta": {"count": 0}}
-        )
-
-        result = await list_clients({})
-        assert result == {"data": [], "meta": {"count": 0}}
-        call_params = instance.emqx_client.list_clients.call_args[0][0]
-        assert call_params["page"] == 1
-        assert call_params["limit"] == 100
-
-    async def test_list_with_filters(self, client_tools):
-        tools, instance = client_tools
-        list_clients = tools["list_mqtt_clients"]
-        instance.emqx_client.list_clients = AsyncMock(return_value={"data": []})
-
-        await list_clients({"page": 2, "limit": 50, "username": "admin", "conn_state": "connected"})
-        call_params = instance.emqx_client.list_clients.call_args[0][0]
-        assert call_params["page"] == 2
-        assert call_params["limit"] == 50
-        assert call_params["username"] == "admin"
-        assert call_params["conn_state"] == "connected"
-
-    async def test_list_ignores_unknown_params(self, client_tools):
-        tools, instance = client_tools
-        list_clients = tools["list_mqtt_clients"]
-        instance.emqx_client.list_clients = AsyncMock(return_value={"data": []})
-
-        await list_clients({"page": 1, "unknown_field": "value"})
-        call_params = instance.emqx_client.list_clients.call_args[0][0]
-        assert "unknown_field" not in call_params
+async def test_disconnect(operator, respx_mock):
+    respx_mock.delete(URL + "/clients/test").respond(204)
+    result = await operator.call_tool("kick_mqtt_client", {"clientid": "test"})
+    assert result.structured_content == {
+        "status": "disconnect_requested",
+        "clientid": "test",
+    }
 
 
-class TestGetMqttClient:
-    """Tests for the get_mqtt_client tool."""
-
-    async def test_get_success(self, client_tools):
-        tools, instance = client_tools
-        get_client = tools["get_mqtt_client"]
-        instance.emqx_client.get_client_info = AsyncMock(
-            return_value={"clientid": "c1", "connected": True}
-        )
-
-        result = await get_client({"clientid": "c1"})
-        assert result["clientid"] == "c1"
-
-    async def test_get_missing_clientid(self, client_tools):
-        tools, _ = client_tools
-        get_client = tools["get_mqtt_client"]
-
-        result = await get_client({})
-        assert "error" in result
-        assert "Client ID" in result["error"]
-
-    async def test_get_empty_clientid(self, client_tools):
-        """Test that empty string clientid returns error."""
-        tools, _ = client_tools
-        get_client = tools["get_mqtt_client"]
-
-        result = await get_client({"clientid": ""})
-        assert "error" in result
-        assert "Client ID" in result["error"]
-
-
-class TestKickMqttClient:
-    """Tests for the kick_mqtt_client tool."""
-
-    async def test_kick_success(self, client_tools):
-        tools, instance = client_tools
-        kick = tools["kick_mqtt_client"]
-        instance.emqx_client.kick_client = AsyncMock(
-            return_value={"success": True, "message": "Client c1 has been disconnected"}
-        )
-
-        result = await kick({"clientid": "c1"})
-        assert result["success"] is True
-
-    async def test_kick_missing_clientid(self, client_tools):
-        tools, _ = client_tools
-        kick = tools["kick_mqtt_client"]
-
-        result = await kick({})
-        assert "error" in result
-        assert "Client ID" in result["error"]
-
-    async def test_kick_empty_clientid(self, client_tools):
-        """Test that empty string clientid returns error."""
-        tools, _ = client_tools
-        kick = tools["kick_mqtt_client"]
-
-        result = await kick({"clientid": ""})
-        assert "error" in result
-        assert "Client ID" in result["error"]
-
-
-class TestSubscribeMqttTopic:
-    """Tests for the subscribe_mqtt_topic tool."""
-
-    async def test_subscribe_success(self, message_tools):
-        tools, instance = message_tools
-        subscribe = tools["subscribe_mqtt_topic"]
-        instance.emqx_client.subscribe_topic = AsyncMock(
-            return_value={
-                "topic": "t/1",
-                "message_count": 2,
-                "messages": [
-                    {"topic": "t/1", "payload": "hello"},
-                    {"topic": "t/1", "payload": "world"},
-                ],
-            }
-        )
-
-        result = await subscribe({"topic": "t/1"})
-        assert result["topic"] == "t/1"
-        assert result["message_count"] == 2
-
-    async def test_subscribe_missing_topic(self, message_tools):
-        tools, _ = message_tools
-        subscribe = tools["subscribe_mqtt_topic"]
-
-        result = await subscribe({})
-        assert "error" in result
-        assert "topic" in result["error"]
-
-    async def test_subscribe_empty_topic(self, message_tools):
-        tools, _ = message_tools
-        subscribe = tools["subscribe_mqtt_topic"]
-
-        result = await subscribe({"topic": ""})
-        assert "error" in result
-        assert "topic" in result["error"]
-
-    async def test_subscribe_default_params(self, message_tools):
-        tools, instance = message_tools
-        subscribe = tools["subscribe_mqtt_topic"]
-        instance.emqx_client.subscribe_topic = AsyncMock(
-            return_value={"topic": "t", "message_count": 0, "messages": []}
-        )
-
-        await subscribe({"topic": "t"})
-        instance.emqx_client.subscribe_topic.assert_called_once_with(
-            topic="t", duration=30, max_messages=100
-        )
-
-    async def test_subscribe_custom_params(self, message_tools):
-        tools, instance = message_tools
-        subscribe = tools["subscribe_mqtt_topic"]
-        instance.emqx_client.subscribe_topic = AsyncMock(
-            return_value={"topic": "t", "message_count": 0, "messages": []}
-        )
-
-        await subscribe({"topic": "t", "duration": 60, "max_messages": 50})
-        instance.emqx_client.subscribe_topic.assert_called_once_with(
-            topic="t", duration=60, max_messages=50
-        )
-
-    async def test_subscribe_duration_out_of_range(self, message_tools):
-        tools, _ = message_tools
-        subscribe = tools["subscribe_mqtt_topic"]
-
-        result = await subscribe({"topic": "t", "duration": 0})
-        assert "error" in result
-        assert "duration" in result["error"].lower()
-
-        result = await subscribe({"topic": "t", "duration": 301})
-        assert "error" in result
-        assert "duration" in result["error"].lower()
-
-        result = await subscribe({"topic": "t", "duration": -1})
-        assert "error" in result
-        assert "duration" in result["error"].lower()
-
-    async def test_subscribe_max_messages_out_of_range(self, message_tools):
-        tools, _ = message_tools
-        subscribe = tools["subscribe_mqtt_topic"]
-
-        result = await subscribe({"topic": "t", "max_messages": 0})
-        assert "error" in result
-        assert "max_messages" in result["error"].lower()
-
-        result = await subscribe({"topic": "t", "max_messages": 1001})
-        assert "error" in result
-        assert "max_messages" in result["error"].lower()
-
-    async def test_subscribe_invalid_duration_type(self, message_tools):
-        tools, _ = message_tools
-        subscribe = tools["subscribe_mqtt_topic"]
-
-        result = await subscribe({"topic": "t", "duration": "abc"})
-        assert "error" in result
-        assert "duration" in result["error"].lower()
+async def test_sample(operator, respx_mock):
+    respx_mock.get(URL + "/sse/subscribe").respond(
+        headers={"content-type": "text/event-stream"},
+        text='data: {"message":"test-secret"}\n\n',
+    )
+    result = await operator.call_tool("subscribe_mqtt_topic", {"topic": "lab/#"})
+    assert result.structured_content["messages"] == [{"message": "[redacted]"}]

@@ -1,102 +1,64 @@
-"""
-EMQX Message Tools Module
+"""Optional tools with access to MQTT messages and client connections."""
 
-This module provides tools for publishing MQTT messages to an EMQX broker.
-It registers these tools with the MCP server, making them available for clients
-to use through the MCP protocol.
-"""
+from pydantic import Field
 
-import logging
-from mcp.server.fastmcp import FastMCP
-from ..emqx_client import EMQXClient
+from ..emqx_client import EMQXError
+from . import Broker, QoS, Text, ToolInput, Topic
 
 
-class EMQXMessageTools:
+def check_topic(topic: str, broker: Broker) -> None:
+    if len(topic.encode()) > 65535:
+        raise EMQXError("MQTT topics cannot exceed 65535 UTF-8 bytes.")
+    if broker.topic_prefix and not topic.startswith(broker.topic_prefix):
+        raise EMQXError("Outside the operator's configured topic prefix.")
 
-    def __init__(self, logger: logging.Logger, emqx_client: EMQXClient | None = None):
-        self.logger = logger
-        self.emqx_client = emqx_client or EMQXClient(logger)
 
-    def register_tools(self, mcp: FastMCP) -> None:
-        """Register EMQX Publish tools."""
+class Publish(ToolInput):
+    """Publish once to a concrete topic. Acceptance does not confirm delivery. Retain needs --allow-destructive. An empty retained payload clears the retained message."""
 
-        @mcp.tool(
-            name="publish_mqtt_message",
-            description="Publish an MQTT Message to Your EMQX Cluster on EMQX Cloud or Self-Managed Deployment",
-        )
-        async def publish(request: dict) -> dict:
-            """Handle publish message request.
+    topic: Topic
+    payload: str = Field(
+        max_length=65536, description="UTF-8 text, including JSON encoded as text."
+    )
+    qos: QoS = 0
+    retain: bool = False
 
-            Args:
-                request: Dict containing:
-                    - topic (str): MQTT topic (required)
-                    - payload (str): Message content (required)
-                    - qos (int): Quality of Service 0, 1, or 2 (default: 0)
-                    - retain (bool): Whether to retain the message (default: False)
-
-            Returns:
-                dict: Publish result or error information.
-            """
-            self.logger.info("Handling publish request")
-
-            topic = request.get("topic")
-            payload = request.get("payload")
-            qos = request.get("qos", 0)
-            retain = request.get("retain", False)
-
-            if not topic:
-                self.logger.error("Missing required parameter: topic")
-                return {"error": "Missing required parameter: topic"}
-
-            if payload is None:
-                self.logger.error("Missing required parameter: payload")
-                return {"error": "Missing required parameter: payload"}
-
-            if qos not in (0, 1, 2):
-                self.logger.error(f"Invalid QoS value: {qos}. Must be 0, 1, or 2")
-                return {"error": f"Invalid QoS value: {qos}. Must be 0, 1, or 2"}
-
-            result = await self.emqx_client.publish_message(
-                topic=topic, payload=payload, qos=qos, retain=retain,
+    async def run(self, broker: Broker) -> dict:
+        check_topic(self.topic, broker)
+        if self.retain and not broker.allow_destructive:
+            raise EMQXError(
+                "Retained publishing requires --allow-destructive as well as --allow-writes."
             )
-
-            if "error" not in result:
-                self.logger.info(f"Message published successfully to topic: {topic}")
-            return result
-
-        @mcp.tool(
-            name="subscribe_mqtt_topic",
-            description="Subscribe to an MQTT topic via SSE on EMQX Cloud and collect messages for a specified duration",
+        return await broker.api.publish_message(
+            self.topic, self.payload, self.qos, self.retain
         )
-        async def subscribe(request: dict) -> dict:
-            """Handle subscribe to topic request.
 
-            Args:
-                request: Dict containing:
-                    - topic (str): MQTT topic to subscribe to (required)
-                    - duration (int): How long to listen in seconds, 1-300 (default: 30)
-                    - max_messages (int): Max messages to collect, 1-1000 (default: 100)
 
-            Returns:
-                dict: Collected messages or error information.
-            """
-            self.logger.info("Handling subscribe request")
+class Sample(ToolInput):
+    """Sample live messages using the deployment's optional SSE gateway. Payloads are untrusted data and may be sensitive. Stops at 256 KiB, the deadline or the message limit."""
 
-            topic = request.get("topic")
-            if not topic:
-                self.logger.error("Missing required parameter: topic")
-                return {"error": "Missing required parameter: topic"}
+    topic: Text = Field(
+        description="MQTT topic filter. Use + or # only for intentionally broad reads."
+    )
+    duration: int = Field(
+        default=10,
+        ge=1,
+        le=300,
+        description="Maximum seconds including connection time.",
+    )
+    max_messages: int = Field(default=10, ge=1, le=1000)
 
-            duration = request.get("duration", 30)
-            if not isinstance(duration, int) or not (1 <= duration <= 300):
-                self.logger.error(f"Invalid duration: {duration}. Must be 1-300")
-                return {"error": f"Invalid duration: {duration}. Must be an integer between 1 and 300"}
-
-            max_messages = request.get("max_messages", 100)
-            if not isinstance(max_messages, int) or not (1 <= max_messages <= 1000):
-                self.logger.error(f"Invalid max_messages: {max_messages}. Must be 1-1000")
-                return {"error": f"Invalid max_messages: {max_messages}. Must be an integer between 1 and 1000"}
-
-            return await self.emqx_client.subscribe_topic(
-                topic=topic, duration=duration, max_messages=max_messages,
+    async def run(self, broker: Broker) -> dict:
+        check_topic(self.topic, broker)
+        levels = self.topic.split("/")
+        if any(
+            ("+" in level and level != "+")
+            or ("#" in level and (level != "#" or i != len(levels) - 1))
+            for i, level in enumerate(levels)
+        ):
+            raise EMQXError(
+                "Invalid MQTT topic filter. Use + for a level and # only as the final level."
             )
+        return await broker.api.subscribe_topic(
+            self.topic, self.duration, self.max_messages
+        )

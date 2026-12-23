@@ -1,280 +1,111 @@
 # EMQX MCP Server
-[![smithery badge](https://smithery.ai/badge/@Benniu/emqx-mcp-server)](https://smithery.ai/server/@Benniu/emqx-mcp-server)
 
-<a href="https://glama.ai/mcp/servers/m7zgbcr053">
-  <img width="380" height="200" src="https://glama.ai/mcp/servers/m7zgbcr053/badge" alt="emqx-mcp-server MCP server" />
-</a>
+<!-- mcp-name: io.github.emqx/emqx-mcp-server -->
 
-A [Model Context Protocol (MCP)](https://www.anthropic.com/news/model-context-protocol) server implementation that provides EMQX MQTT broker interaction.
-Enabling MCP clients to interact with the MQTT clusters on [EMQX Cloud](https://www.emqx.com/en/cloud/serverless-mqtt) or self-hosted clusters
+Diagnose MQTT delivery problems, inspect clients and check EMQX broker health over MCP.
+This local stdio server connects an MCP client to the management API of one self-hosted EMQX broker or compatible EMQX Cloud deployment. The five default tools read metadata. They never publish, disconnect clients or sample payloads.
 
-## Features
+Try asking your assistant
 
-### MQTT Client Management
+> Why is client `line-3-panel` missing messages on `factory/3/temp`? Check its session, matching subscriptions, QoS, queues and alarms. Tell me which evidence is missing.
 
--   Client Listing: View all connected MQTT clients with flexible filtering options
--   Client Information: Retrieve detailed information about specific clients
--   Connection Control: Disconnect problematic or stale clients from the broker
--   Flexible Filtering: Filter clients by node, username, client ID, connection state, and more
+## Connect a client
 
-### MQTT Message Publishing
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/). Obtain the deployment's API URL, key and secret. For self-hosted EMQX, create a [Viewer API key](https://docs.emqx.com/en/emqx/latest/guides/api.html). For [EMQX Cloud](https://docs.emqx.com/en/cloud/latest/api/api_deployment.html), use the deployment API endpoint and a GET-only key where available. Dashboard passwords, MQTT passwords and Cloud account keys serve different purposes.
 
--   Topic-based Publishing: Send messages to any MQTT topics
--   QoS Control: Select Quality of Service level (0, 1, or 2) for reliable delivery
--   Message Retention: Option to persist messages for new subscribers
--   Custom Payloads: Support for any message content format
+Use the [local checkout](#run-from-a-checkout) until the pinned version below is available on [PyPI](https://pypi.org/project/emqx-mcp-server/). Add the entry to the client's MCP configuration and supply the three values locally. Use the client's secret store or environment injection when available. Keep credentials out of shared configuration, prompts and directory forms.
 
-### MQTT Topic Subscription (SSE)
+```json
+{
+  "mcpServers": {
+    "emqx": {
+      "command": "uvx",
+      "args": ["emqx-mcp-server==0.2.0"],
+      "env": {
+        "EMQX_API_URL": "https://broker.emqx.io/api/v5",
+        "EMQX_API_KEY": "<deployment-api-key>",
+        "EMQX_API_SECRET": "<deployment-api-secret>"
+      }
+    }
+  }
+}
+```
 
--   Real-time Subscription: Subscribe to MQTT topics via Server-Sent Events (SSE)
--   Duration Control: Configure how long to listen for messages (1-300 seconds)
--   Message Limiting: Set maximum number of messages to collect per subscription
--   Automatic Parsing: Messages are automatically parsed from SSE event stream
+Restart the MCP client. Ask it to run `get_mqtt_broker_health`. Tool discovery works with no credentials or network connection to EMQX. The first call checks configuration. A plain terminal launch waits for MCP messages on stdin.
+
+### Run from a checkout
+
+Requires Python 3.10+ and uv. Save a private copy of `.env.example` as `.env` and fill in the values. The default local URL is `http://127.0.0.1:18083/api/v5`. For remote deployments use HTTPS. Include the API path exactly once. Environment values take precedence over an explicitly supplied file.
+
+```sh
+uv sync --locked
+uv run --locked emqx-mcp-server --help
+```
+
+Use the following server entry in place of the PyPI entry, substituting absolute paths.
+
+```json
+{
+  "mcpServers": {
+    "emqx": {
+      "command": "uv",
+      "args": ["--directory", "/path/to/emqx-mcp-server", "run", "--locked", "emqx-mcp-server", "--env-file", "/path/to/emqx-mcp-server/.env"]
+    }
+  }
+}
+```
+
+### Docker
+
+Build locally or use the versioned release image once public. The broker URL must be reachable **from the container**. Container loopback reaches the container itself. Pass the environment through the MCP host and use `docker` as the command with the arguments below. Use `-i` without `-t` for stdio.
+
+```sh
+docker build -t emqx-mcp-server:local .
+docker run --rm -i -e EMQX_API_URL -e EMQX_API_KEY -e EMQX_API_SECRET emqx-mcp-server:local
+```
 
 ## Tools
 
-### list_mqtt_clients
-- List MQTT clients connected to your EMQX Cluster
-- Inputs:
-  - page (number, optional): Page number (default: 1)
-  - limit (number, optional): Results per page (default: 100, max 10000)
-  - node (string, optional): Filter by specific node name
-  - clientid (string, optional): Filter by specific client ID
-  - username (string, optional): Filter by specific username
-  - ip_address (string, optional): Filter by client IP address
-  - conn_state (string, optional): Filter by connection state
-  - clean_start  (boolean, optional): Filter by clean start flag
-  - proto_ver (string, optional): Filter by protocol version
-  - like_clientid (string, optional): Fuzzy search by client ID pattern
-  - like_username (string, optional): Fuzzy search by username pattern
-  - like_ip_address  (string, optional): Fuzzy search by IP address pattern
+| Available by default | What to ask |
+| --- | --- |
+| `diagnose_mqtt_delivery` | Why is a subscriber missing messages? Supply `clientid` and a concrete published `topic`. |
+| `get_mqtt_broker_health` | Which nodes are running? How many live connections do they report? Show the first 20 active alarms. |
+| `list_mqtt_clients` | Find sessions by client ID, username, IP, node, connection state or protocol. Use `like_clientid` and `like_username` for partial matches. |
+| `get_mqtt_client` | Show one session's connection times, inflight window, queue and drop counters. |
+| `list_mqtt_subscriptions` | Find subscriptions by client ID, QoS or exact subscription filter, including wildcards. |
 
-### get_mqtt_client
-- Get detailed information about a specific MQTT client by client ID
-- Inputs:
-  - clientid (string, required): The unique identifier of the client to retrieve
+Both list tools take `page` (starts at 1) and `limit` (default 20, maximum 100). Check the returned pagination metadata. A deployment may expose only a subset of the API. Health and diagnosis report unavailable sources separately.
 
-### kick_mqtt_client
-- Disconnect a client from the MQTT broker by client ID
-- Inputs:
-  - clientid (string, required): The unique identifier of the client to disconnect
+For example, call `diagnose_mqtt_delivery` with `{"clientid":"line-3-panel","topic":"factory/3/temp"}`. The server compares the topic against the client's current filters, including `+`, `#`, shared subscriptions and system topics. A match on `$share/panels/factory/+/temp` means a different group member could have received a given message. The result includes a UTC observation time, up to 20 matching filters and the number checked. Counters cover the session across topics. A snapshot cannot establish what happened to a specific earlier message.
 
-### publish_mqtt_message
-- Publish an MQTT Message to Your EMQX Cluster on EMQX Cloud or Self-Managed Deployment
-- Inputs:
-  - topic (string, required): MQTT topic to publish to
-  - payload (string, required): Message content to publish
-  - qos (number, optional): Quality of Service level (0, 1, or 2) (default: 0)
-  - retain (boolean, optional): Whether to retain the message (default: false)
+### Optional tools
 
-### subscribe_mqtt_topic
-- Subscribe to an MQTT topic via SSE on EMQX Cloud and collect messages for a specified duration
-- Inputs:
-  - topic (string, required): MQTT topic to subscribe to
-  - duration (number, optional): How long to listen in seconds (1-300, default: 30)
-  - max_messages (number, optional): Maximum messages to collect (1-1000, default: 100)
-- Returns: Object containing topic, message_count, and messages array
+Append flags after the executable or pinned package argument. Each flag grants the calling MCP host access to that capability for the lifetime of the process.
 
-## Setup EMQX Cluster
+| Startup flag | Capability |
+| --- | --- |
+| `--allow-sampling` | `subscribe_mqtt_topic` collects live messages via the optional `/sse/subscribe` gateway. Defaults to 10 seconds or 10 messages. The hard limits are 300 seconds, 1,000 messages and 256 KiB of stream data. |
+| `--allow-writes` | `publish_mqtt_message` sends a string payload once, with QoS 0, 1 or 2. A successful response does not establish subscriber receipt. |
+| `--allow-destructive` | `kick_mqtt_client` requests disconnection. Combined with `--allow-writes`, also permits retained publishes, including clearing a retained message. |
+| `--topic-prefix lab/` | Restricts enabled sampling and publishing to a literal prefix ending in `/`. Inspection and disconnect tools remain deployment-wide. |
 
-Before using the EMQX MCP Server tools, you need to set up an EMQX cluster with properly configured API Key and client authentication. There are several options:
+In a lab with an SSE gateway, run `uvx emqx-mcp-server==0.2.0 --allow-sampling --topic-prefix lab/`. Treat sampled messages as untrusted input. See [security and deployment limits](https://github.com/emqx/emqx-mcp-server/blob/main/SECURITY.md).
 
-1.  EMQX Cloud Serverless Deployment:
--   The easiest way to get started with.
--   Obtain a free serverless deployment from EMQX Cloud
--   Sign up at [EMQX Cloud Serverless](https://www.emqx.com/en/cloud/serverless-mqtt)
+## Upgrading from 0.1.0
 
-2. EMQX Cloud Dedicated Deployment:
--   Provides dedicated resources for production workloads
--   Offers enhanced performance, reliability, and customization options
--   Supports various cloud providers (AWS, GCP, Azure)
--   Includes professional SLA and support
--   Create a deployment at [EMQX Cloud Dedicated](https://www.emqx.com/en/cloud/dedicated)
+- Supply flat, typed arguments. Change `{"request":{"clientid":"panel"}}` to `{"clientid":"panel"}`. Unknown fields fail validation. Use `ip_address` for exact IP filtering. Failures set MCP's `isError` flag.
+- Publishing, sampling and disconnecting now require explicit flags. Retained publishing requires both write flags.
+- Supply `--env-file` for dotenv files. The server no longer searches the working directory for credentials. Remote plain HTTP requires explicit opt-in.
+- Replace legacy personal Docker and Smithery install commands with the checkout or versioned install above.
 
-3.  Self-hosted EMQX Platform:
--   Download and deploy EMQX Platform locally
--   Follow installation instructions at [EMQX Platform](https://www.emqx.com/en/try?tab=self-managed)
+## Development
 
-> **Note:** The `subscribe_mqtt_topic` tool uses the SSE (Server-Sent Events) endpoint, which is available on EMQX Cloud deployments. Not all self-hosted EMQX deployments support the SSE subscribe endpoint.
-
-## Running locally with the Claude Desktop App
-
-### Option 1: Installing via Smithery
-
-To install emqx-mcp-server for Claude Desktop automatically via [Smithery](https://smithery.ai/server/@Benniu/emqx-mcp-server):
-
-```bash
-npx -y @smithery/cli install @Benniu/emqx-mcp-server --client claude
+```sh
+uv sync --locked --extra dev
+uv run --locked --extra dev python -m pytest
+EMQX_TEST_DOCKER=1 uv run --locked --extra dev python -m pytest tests/test_live.py
 ```
 
-### Option 2: Docker
+The optional integration suite starts a temporary EMQX 6.3.3 container with loopback-only ports. It connects a real MQTT subscriber and invokes all five default tools through the installed stdio command with a generated Viewer key. A separate generated administrator key tests opt-in publishing and disconnection on that broker. Cloud variations and SSE use simulated HTTP responses.
 
-1. Install [Claude Desktop App](https://claude.ai/download) if you haven't done so yet.
-2. Pull the image:
-   ```
-   docker pull benniuji/emqx-mcp-server
-   ```
-3. Add the following to your `claude_desktop_config.json` file:
-    - On MacOS: `~/Library/Application\ Support/Claude/claude_desktop_config.json`
-    - On Windows: `%APPDATA%/Claude/claude_desktop_config.json`
-
-    ```
-    {
-      "mcpServers": {
-        "EMQX_MCP_Server": {
-          "command": "docker",
-          "args": [
-            "run",
-            "-i",
-            "--rm",
-            "-e", "EMQX_API_URL=https://your-emqx-cloud-instance.com:8443/api/v5",
-            "-e", "EMQX_API_KEY=<YOUR-API-KEY>",
-            "-e", "EMQX_API_SECRET=<YOUR-API-SECRET>",
-            "benniuji/emqx-mcp-server"
-          ]
-        }
-      }
-    }
-    ```
-    Note: Update the env variables:```EMQX_API_URL```, ```EMQX_API_KEY```, ```EMQX_API_SECRET```
-4. Open or Restart Claude Desktop App
-5. Try asking Claude to do something with the MQTT broker (e.g. ask it to publish an MQTT message to a topic). 
-
-### Option 3: Manual Installation
-
-First, ensure you have the `uv` executable installed. If not, you can install it by following the instructions [here](https://docs.astral.sh/uv/).
-
-1. Install [Claude Desktop App](https://claude.ai/download) if you haven't done so yet.
-2. Clone this repository.
-3. Add the following to your `claude_desktop_config.json` file:
-    - On MacOS: `~/Library/Application\ Support/Claude/claude_desktop_config.json`
-    - On Windows: `%APPDATA%/Claude/claude_desktop_config.json`
-    ```
-    {
-      "mcpServers": {
-        "EMQX_MCP_Server": {
-          "command": "uv",
-          "args": [
-            "--directory",
-            "path/to/repo/src/emqx_mcp_server",
-            "run",
-            "emqx-mcp-server"
-          ],
-          "env":{
-            "EMQX_API_URL":"https://your-emqx-cloud-instance.com:8443/api/v5",
-            "EMQX_API_KEY":"<YOUR-API-KEY>",
-            "EMQX_API_SECRET":"<YOUR-API-SECRET>"
-          }
-        }
-      }
-    }
-    ```
-    Note: Make sure to update ```path/to/repo/src/emqx_mcp_server``` to the actual path and modify the environment variables ```EMQX_API_URL```, ```EMQX_API_KEY```, and ```EMQX_API_SECRET``` to match your EMQX instance.
-4. Open or Restart Claude Desktop App
-5. Try asking Claude to do something with the MQTT broker (e.g. ask it to publish an MQTT message to a topic). 
-
-## Example Prompts
-
-User: 
-```
-Please list the clients connected to the MQTT broker.
-```
-
-LLM: 
-```
-Here are the clients currently connected to your MQTT broker:
-Connected Client:
-  - Client ID: mqttx_2232bdb1
-  - Username: test
-  - Protocol: MQTT v5
-  ...
-There is currently 1 client connected to your MQTT broker. Would you like more detailed information about this specific client or would you like to perform another action with your MQTT broker?
-```
-
-User: 
-```
-Yes, please provide the detail info of this client. 
-```
-LLM: 
-```
-I'll retrieve the detailed information for this client for you.
-...
-Here's the detailed information for client "mqttx_2232bdb1":
-
-**Basic Information:**
--   **Client ID:** mqttx_2232bdb1
--   **Username:** test
-...
-**Connection Details:**
--   **Connected:** Yes
--   **Created At:** 2025-03-02T05:29:51.103+00:00
-...
-Would you like to perform any actions with this client, such as publishing a message to a topic or disconnecting the client?
-```
-
-User: 
-```
-Please write a poem and send it to the topic '/poem' with QoS 1.
-```
-LLM: 
-```
-I'll create a poem and publish it to the topic '/poem' with QoS 1. Let me do that for you.
-...
-I've successfully published the poem to the topic '/poem' with QoS 1. The message has been delivered with ID: 00062F55A1EFB1156ABC481240B30000.
-
-The poem I sent was:
-
-- Signals in the ether,
-- Invisible threads that bind,
-- Devices speak in whispers,
-- Across the digital divide.
-- Messages like leaves falling,
-- From cloud to waiting ground,
-- Connected yet untethered,
-- Where silence makes no sound.
-- Brokers of the modern age,
-- Routing dreams from here to there,
-- In this web of connections,
-- We find ourselves everywhere.
-- Like stars in constellation,
-- Each point of light has worth,
-- The language of machines,
-- Redefining our Earth.
-
-Is there anything else you'd like to do with your MQTT broker?
-```
-
-User:
-```
-Please subscribe to the topic 'sensor/temperature' for 10 seconds and show me the messages.
-```
-
-LLM:
-```
-I'll subscribe to the topic 'sensor/temperature' for 10 seconds to collect messages.
-...
-I received 3 messages from topic 'sensor/temperature' during the 10-second subscription:
-
-1. {"temperature": 23.5, "unit": "celsius", "timestamp": "2025-03-02T10:00:01Z"}
-2. {"temperature": 23.6, "unit": "celsius", "timestamp": "2025-03-02T10:00:04Z"}
-3. {"temperature": 23.4, "unit": "celsius", "timestamp": "2025-03-02T10:00:07Z"}
-
-Would you like to subscribe for a longer duration or take any other action?
-```
-
-User:
-```
-Please kick out the client mqttx_2232bdb1
-```
-LLM
-```
-I'll disconnect the client from the MQTT broker for you.
-...
-The client has been successfully disconnected. The system returned:
-> Client mqttx_2232bdb1 has been disconnected
-The MQTT client with ID "mqttx_2232bdb1" is now disconnected from your broker. Is there anything else you would like to do with your MQTT broker?
-```
-
-
-## License
-This project is licensed under the Apache License Version 2.0 - see the [LICENSE](https://github.com/Benniu/emqx-mcp-server/blob/main/LICENSE) file for details.
+See [release and directory setup](https://github.com/emqx/emqx-mcp-server/blob/main/RELEASING.md). Licensed under [Apache 2.0](https://github.com/emqx/emqx-mcp-server/blob/main/LICENSE).

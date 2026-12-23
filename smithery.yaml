@@ -1,27 +1,20 @@
-# Smithery configuration file: https://smithery.ai/docs/config#smitheryyaml
-
+# Local stdio configuration only. Keep the operator's deployment credentials local.
 startCommand:
   type: stdio
   configSchema:
-    # JSON Schema defining the configuration options for the MCP.
     type: object
-    required:
-      - emqxApiUrl
-      - emqxApiKey
-      - emqxApiSecret
+    required: [emqxApiUrl, emqxApiKey, emqxApiSecret]
     properties:
       emqxApiUrl:
         type: string
-        description: The URL of the EMQX API endpoint.
+        description: Deployment API base URL including the API path
       emqxApiKey:
         type: string
-        description: API key for authenticating with the EMQX API.
+        description: Read-only deployment API key
       emqxApiSecret:
         type: string
-        description: API secret for authenticating with the EMQX API.
-  commandFunction:
-    # A JS function that produces the CLI command based on the given config to start the MCP on stdio.
-    |-
+        description: Deployment API secret
+  commandFunction: |-
     (config) => ({
       command: 'emqx-mcp-server',
       args: [],
