@@ -2,18 +2,24 @@
 
 <!-- mcp-name: io.github.emqx/emqx-mcp-server -->
 
+[PyPI](https://pypi.org/project/emqx-mcp-server/) · [MCP.so](https://mcp.so/servers/emqx-mcp-server) · [GitHub](https://github.com/emqx/emqx-mcp-server)
+
 Diagnose MQTT delivery problems, inspect clients and check EMQX broker health over MCP.
 This local stdio server connects an MCP client to the management API of one self-hosted EMQX broker or compatible EMQX Cloud deployment. The five default tools read metadata. They never publish, disconnect clients or sample payloads.
 
-Try asking your assistant
-
 > Why is client `line-3-panel` missing messages on `factory/3/temp`? Check its session, matching subscriptions, QoS, queues and alarms. Tell me which evidence is missing.
 
-## Connect a client
+## Connect an MCP client
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/). Obtain the deployment's API URL, key and secret. For self-hosted EMQX, create a [Viewer API key](https://docs.emqx.com/en/emqx/latest/guides/api.html). For [EMQX Cloud](https://docs.emqx.com/en/cloud/latest/api/api_deployment.html), use the deployment API endpoint and a GET-only key where available. Dashboard passwords, MQTT passwords and Cloud account keys serve different purposes.
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/). The `uvx` command runs the server from PyPI. You can check the installation without broker credentials.
 
-Use the [local checkout](#run-from-a-checkout) until the pinned version below is available on [PyPI](https://pypi.org/project/emqx-mcp-server/). Add the entry to the client's MCP configuration and supply the three values locally. Use the client's secret store or environment injection when available. Keep credentials out of shared configuration, prompts and directory forms.
+```sh
+uvx emqx-mcp-server==0.2.0 --version
+```
+
+Obtain your deployment's management API URL, key and secret. For self-hosted EMQX, create a [Viewer API key](https://docs.emqx.com/en/emqx/latest/guides/api.html). For [EMQX Cloud](https://docs.emqx.com/en/cloud/latest/api/api_deployment.html), use the deployment API endpoint and a GET-only key where available.
+
+Add this entry to your client's MCP configuration. **Replace the example URL with your own deployment's API URL before adding credentials.** Include the API path exactly once. Use your client's secret store or environment injection when available. Keep credentials out of shared configuration, prompts and directory forms.
 
 ```json
 {
@@ -57,7 +63,7 @@ Use the following server entry in place of the PyPI entry, substituting absolute
 
 ### Docker
 
-Build locally or use the versioned release image once public. The broker URL must be reachable **from the container**. Container loopback reaches the container itself. Pass the environment through the MCP host and use `docker` as the command with the arguments below. Use `-i` without `-t` for stdio.
+Build the image from a checkout. The broker URL must be reachable **from the container**. Container loopback reaches the container itself. Pass the environment through the MCP host and use `docker` as the command with the arguments below. Use `-i` without `-t` for stdio.
 
 ```sh
 docker build -t emqx-mcp-server:local .
@@ -89,7 +95,7 @@ Append flags after the executable or pinned package argument. Each flag grants t
 | `--allow-destructive` | `kick_mqtt_client` requests disconnection. Combined with `--allow-writes`, also permits retained publishes, including clearing a retained message. |
 | `--topic-prefix lab/` | Restricts enabled sampling and publishing to a literal prefix ending in `/`. Inspection and disconnect tools remain deployment-wide. |
 
-In a lab with an SSE gateway, run `uvx emqx-mcp-server==0.2.0 --allow-sampling --topic-prefix lab/`. Treat sampled messages as untrusted input. See [security and deployment limits](https://github.com/emqx/emqx-mcp-server/blob/main/SECURITY.md).
+In a lab with an SSE gateway, run `uvx emqx-mcp-server==0.2.0 --allow-sampling --topic-prefix lab/`. Treat sampled messages as untrusted input. See [security and deployment limits](https://github.com/emqx/emqx-mcp-server/blob/776bbadf0030a6ead15ff7e5db182507286f85ca/SECURITY.md).
 
 ## Upgrading from 0.1.0
 
@@ -108,4 +114,4 @@ EMQX_TEST_DOCKER=1 uv run --locked --extra dev python -m pytest tests/test_live.
 
 The optional integration suite starts a temporary EMQX 6.3.3 container with loopback-only ports. It connects a real MQTT subscriber and invokes all five default tools through the installed stdio command with a generated Viewer key. A separate generated administrator key tests opt-in publishing and disconnection on that broker. Cloud variations and SSE use simulated HTTP responses.
 
-See [release and directory setup](https://github.com/emqx/emqx-mcp-server/blob/main/RELEASING.md). Licensed under [Apache 2.0](https://github.com/emqx/emqx-mcp-server/blob/main/LICENSE).
+See `RELEASING.md` in the source distribution for the release process and directory setup. Licensed under [Apache 2.0](https://github.com/emqx/emqx-mcp-server/blob/main/LICENSE).
