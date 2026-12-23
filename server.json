@@ -1,0 +1,44 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.emqx/emqx-mcp-server",
+  "title": "EMQX MCP Server",
+  "description": "Diagnose MQTT delivery problems, inspect clients and check EMQX broker health over MCP.",
+  "repository": {
+    "url": "https://github.com/emqx/emqx-mcp-server",
+    "source": "github"
+  },
+  "version": "0.2.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "emqx-mcp-server",
+      "version": "0.2.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "EMQX_API_URL",
+          "description": "EMQX deployment API base URL including the API path",
+          "placeholder": "https://<your-emqx-host>/api/v5",
+          "isRequired": true
+        },
+        {
+          "name": "EMQX_API_KEY",
+          "description": "Deployment API key with read-only access",
+          "placeholder": "<your-api-key>",
+          "isRequired": true,
+          "isSecret": true
+        },
+        {
+          "name": "EMQX_API_SECRET",
+          "description": "Deployment API secret",
+          "placeholder": "<your-api-secret>",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,249 +1,232 @@
-"""
-EMQX HTTP API Client Module
+"""Small, bounded client for the EMQX deployment API."""
 
-This module provides a client for interacting with the EMQX MQTT broker's HTTP API.
-It handles authentication, request formatting, and response processing.
-"""
-
-import httpx
-import base64
 import json
-import logging
-import time
 from urllib.parse import quote
-from .config import EMQXConfig, load_config
 
-DEFAULT_TIMEOUT = 30
+import anyio
+import httpx
+
+from .config import EMQXConfig
+
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_SAMPLE_BYTES = 256 * 1024
+TIMEOUT = 15
+
+
+class EMQXError(Exception):
+    """An error safe to show to the MCP client."""
+
+
+def check_response(response: httpx.Response) -> None:
+    if response.is_success:
+        return
+    # Error bodies and proxy pages can contain credentials or attacker-controlled text.
+    hint = {
+        400: "Check the arguments and API version.",
+        401: "Check the deployment API key and secret.",
+        403: "The API key lacks permission for this operation.",
+        404: "Resource or endpoint unavailable. Check the identifier and API base path.",
+        429: "API rate limit reached. Try again later.",
+    }.get(
+        response.status_code,
+        "Check deployment availability and the configured API URL.",
+    )
+    raise EMQXError(f"EMQX HTTP {response.status_code}. {hint}")
+
+
+def client_path(clientid: str) -> str:
+    if not clientid or clientid in (".", "..") or "\0" in clientid:
+        raise EMQXError("Invalid client ID for a URL path segment.")
+    return "/clients/" + quote(clientid, safe="")
 
 
 class EMQXClient:
-    """
-    EMQX HTTP API Client
-
-    Provides methods to interact with EMQX Cloud or self-hosted EMQX broker
-    through its HTTP API. Handles authentication and error processing.
-    """
-
-    def __init__(self, logger: logging.Logger, config: EMQXConfig | None = None):
-        self._config = config or load_config()
-        self.logger = logger
+    def __init__(self, config: EMQXConfig):
+        self.config = config
         self._client: httpx.AsyncClient | None = None
 
-    @property
-    def api_url(self) -> str:
-        return self._config.api_url
-
-    def _get_auth_header(self) -> dict[str, str]:
-        """Create authorization header for EMQX API."""
-        auth_string = f"{self._config.api_key}:{self._config.api_secret}"
-        encoded_auth = base64.b64encode(auth_string.encode()).decode()
-        return {
-            "Authorization": f"Basic {encoded_auth}",
-            "Content-Type": "application/json",
-        }
-
-    def _handle_response(self, response: httpx.Response) -> dict:
-        """Process API response, extract data and handle errors."""
-        if 200 <= response.status_code < 300:
-            if response.status_code == 204:
-                return {}
-            try:
-                return response.json()
-            except ValueError:
-                return {}
-        error_msg = f"EMQX API error: {response.status_code} - {response.text}"
-        self.logger.error(error_msg)
-        return {"error": error_msg}
-
-    async def _get_client(self) -> httpx.AsyncClient:
-        """Get or create the shared httpx client."""
+    def _http(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(
-                headers=self._get_auth_header(),
-                timeout=DEFAULT_TIMEOUT,
+                auth=(self.config.api_key, self.config.api_secret),
+                timeout=TIMEOUT,
+                follow_redirects=False,
+                headers={"Accept-Encoding": "identity"},
             )
         return self._client
 
     async def close(self) -> None:
-        """Close the underlying HTTP client."""
-        if self._client and not self._client.is_closed:
+        if self._client:
             await self._client.aclose()
 
     async def _request(
         self,
         method: str,
         path: str,
-        json: dict | None = None,
+        *,
         params: dict | None = None,
-    ) -> dict:
-        """Send an HTTP request to the EMQX API.
-
-        Args:
-            method: HTTP method (GET, POST, DELETE, etc.)
-            path: API endpoint path (e.g. "/publish")
-            json: JSON body for POST/PUT requests
-            params: Query parameters for GET requests
-
-        Returns:
-            dict: Parsed response or error dict.
-        """
-        url = f"{self.api_url}{path}"
-        client = await self._get_client()
-        try:
-            response = await client.request(
-                method, url, json=json, params=params,
-            )
-            return self._handle_response(response)
-        except httpx.TimeoutException:
-            error_msg = f"Request timed out: {method} {path}"
-            self.logger.error(error_msg)
-            return {"error": error_msg}
-        except httpx.ConnectError as e:
-            error_msg = f"Connection error: {e}"
-            self.logger.error(error_msg)
-            return {"error": error_msg}
-        except httpx.HTTPError as e:
-            error_msg = f"HTTP request failed: {e}"
-            self.logger.error(error_msg)
-            return {"error": error_msg}
-
-    async def publish_message(
-        self, topic: str, payload: str, qos: int = 0, retain: bool = False
-    ) -> dict:
-        """
-        Publish a message to an MQTT topic.
-
-        Args:
-            topic: The MQTT topic to publish to
-            payload: The message payload to publish
-            qos: Quality of Service level (0, 1, or 2). Defaults to 0.
-            retain: Whether to retain the message. Defaults to False.
-
-        Returns:
-            dict: Response from the EMQX API or error information
-        """
-        self.logger.info(f"Publishing message to topic: {topic}")
-        return await self._request(
-            "POST",
-            "/publish",
-            json={
-                "topic": topic,
-                "payload": payload,
-                "qos": qos,
-                "retain": retain,
-            },
+        body: dict | None = None,
+    ) -> dict | list:
+        url = self.config.api_url.rstrip("/") + path
+        unknown = (
+            ""
+            if method == "GET"
+            else " Outcome unknown. Check broker state before repeating."
         )
+        try:
+            with anyio.fail_after(TIMEOUT):
+                async with self._http().stream(
+                    method, url, json=body, params=params
+                ) as response:
+                    check_response(response)
+                    if response.status_code == 204:
+                        return {}
+                    data = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(data) + len(chunk) > MAX_RESPONSE_BYTES:
+                            raise EMQXError(
+                                "EMQX response too large. Narrow the query." + unknown
+                            )
+                        data.extend(chunk)
+                    result = json.loads(data)
+                    if not isinstance(result, (dict, list)):
+                        raise ValueError
+                    if path == "/publish" and response.status_code == 202:
+                        return {"status": "no_matching_subscribers", "http_status": 202}
+                    return result
+        except (TimeoutError, httpx.TimeoutException):
+            raise EMQXError("EMQX request timed out." + unknown) from None
+        except httpx.HTTPError:
+            raise EMQXError(
+                "EMQX connection failed. Check network and TLS settings." + unknown
+            ) from None
+        except (ValueError, RecursionError):
+            raise EMQXError(
+                "Invalid JSON response. Check EMQX_API_URL." + unknown
+            ) from None
 
-    async def list_clients(self, params: dict | None = None) -> dict:
-        """
-        Get a list of connected MQTT clients.
+    async def _object(self, method: str, path: str, **kwargs) -> dict:
+        data = await self._request(method, path, **kwargs)
+        if not isinstance(data, dict):
+            raise EMQXError("Expected an object from the EMQX API.")
+        return data
 
-        Args:
-            params: Query parameters to filter results.
+    async def _rows(self, path: str) -> list[dict]:
+        data = await self._request("GET", path)
+        if isinstance(data, dict):
+            data = data.get("data")
+        if not isinstance(data, list) or not all(isinstance(row, dict) for row in data):
+            raise EMQXError("Expected a list from the EMQX API.")
+        return data
 
-        Returns:
-            dict: Response from the EMQX API containing client data or error information
-        """
-        if params is None:
-            params = {"page": 1, "limit": 10}
-        self.logger.info("Retrieving list of MQTT clients")
-        return await self._request("GET", "/clients", params=params)
-
-    async def get_client_info(self, clientid: str) -> dict:
-        """
-        Get detailed information about a specific MQTT client by client ID.
-
-        Args:
-            clientid: The unique identifier of the client to retrieve
-
-        Returns:
-            dict: Response from the EMQX API containing client data or error information
-        """
-        self.logger.info(f"Retrieving information for client ID: {clientid}")
-        return await self._request("GET", f"/clients/{quote(clientid, safe='')}")
-
-    async def kick_client(self, clientid: str) -> dict:
-        """
-        Kick out (disconnect) a client from the MQTT broker.
-
-        Args:
-            clientid: The unique identifier of the client to disconnect
-
-        Returns:
-            dict: Success confirmation or error information
-        """
-        self.logger.info(f"Kicking out client with ID: {clientid}")
-        result = await self._request("DELETE", f"/clients/{quote(clientid, safe='')}")
-        if "error" not in result:
-            return {"success": True, "message": f"Client {clientid} has been disconnected"}
+    async def page(self, path: str, params: dict) -> dict:
+        result = await self._object("GET", path, params=params)
+        if not isinstance(result.get("data"), list) or not all(
+            isinstance(row, dict) for row in result["data"]
+        ):
+            raise EMQXError("Expected a paginated EMQX response.")
         return result
 
-    async def subscribe_topic(
-        self, topic: str, duration: int = 30, max_messages: int = 100
+    async def get_client_info(self, clientid: str) -> dict:
+        data = await self._object("GET", client_path(clientid))
+        if isinstance(data.get("data"), dict):
+            data = data["data"]
+        if data.get("clientid") != clientid:
+            raise EMQXError(
+                "The broker returned an unexpected client. Check the ID and API URL."
+            )
+        return data
+
+    async def subscriptions(self, clientid: str) -> list[dict]:
+        return await self._rows(client_path(clientid) + "/subscriptions")
+
+    async def nodes(self) -> list[dict]:
+        return await self._rows("/nodes")
+
+    async def alarms(self) -> dict:
+        return await self.page("/alarms", {"activated": True, "page": 1, "limit": 20})
+
+    async def kick_client(self, clientid: str) -> dict:
+        await self._request("DELETE", client_path(clientid))
+        return {"clientid": clientid, "status": "disconnect_requested"}
+
+    async def publish_message(
+        self, topic: str, payload: str, qos: int, retain: bool
     ) -> dict:
-        """Subscribe to an MQTT topic via SSE and collect messages.
+        body = {"topic": topic, "payload": payload, "qos": qos, "retain": retain}
+        return await self._object("POST", "/publish", body=body)
 
-        Args:
-            topic: The MQTT topic to subscribe to
-            duration: How long to listen in seconds
-            max_messages: Maximum number of messages to collect
-
-        Returns:
-            dict: Collected messages or error information
-        """
-        url = f"{self.api_url}/sse/subscribe"
-        params = {"topic": topic}
-        headers = {
-            "Authorization": self._get_auth_header()["Authorization"],
-            "Accept": "text/event-stream",
-            "Cache-Control": "no-cache",
+    async def subscribe_topic(
+        self, topic: str, duration: int, max_messages: int
+    ) -> dict:
+        """Bound total elapsed time, including connection setup, heartbeats and idle periods."""
+        url = self.config.api_url.rstrip("/") + "/sse/subscribe"
+        messages = []
+        connected = False
+        reason = "stream_closed"
+        try:
+            with anyio.move_on_after(duration) as scope:
+                async with self._http().stream(
+                    "GET",
+                    url,
+                    params={"topic": topic},
+                    headers={
+                        "Accept": "text/event-stream",
+                        "Cache-Control": "no-cache",
+                    },
+                    timeout=httpx.Timeout(TIMEOUT, read=None),
+                ) as response:
+                    check_response(response)
+                    if (
+                        not response.headers.get("content-type", "")
+                        .lower()
+                        .startswith("text/event-stream")
+                    ):
+                        raise EMQXError(
+                            "Expected an SSE stream. Check deployment support for /sse/subscribe."
+                        )
+                    connected = True
+                    reason = await _collect_events(response, messages, max_messages)
+            if scope.cancel_called:
+                if not connected:
+                    raise EMQXError("Timed out opening the SSE stream.")
+                reason = "deadline"
+        except httpx.HTTPError:
+            raise EMQXError(
+                "SSE connection failed. Check TLS and deployment support."
+            ) from None
+        return {
+            "topic": topic,
+            "messages": messages,
+            "message_count": len(messages),
+            "stop_reason": reason,
         }
 
-        messages: list[dict] = []
-        start_time = time.monotonic()
 
-        try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(None)) as sse_client:
-                async with sse_client.stream(
-                    "GET", url, params=params, headers=headers
-                ) as response:
-                    if response.status_code != 200:
-                        await response.aread()
-                        error_msg = f"SSE subscribe error: {response.status_code} - {response.text}"
-                        self.logger.error(error_msg)
-                        return {"error": error_msg}
-
-                    async for line in response.aiter_lines():
-                        if time.monotonic() - start_time >= duration:
-                            break
-
-                        if not line.startswith("data:"):
-                            continue
-
-                        data = line[len("data:"):].strip()
-                        if not data:
-                            continue
-
-                        try:
-                            parsed = json.loads(data)
-                        except (json.JSONDecodeError, ValueError):
-                            parsed = {"raw": data}
-
-                        messages.append(parsed)
-
-                        if len(messages) >= max_messages:
-                            break
-
-        except httpx.ConnectError as e:
-            error_msg = f"SSE connection error: {e}"
-            self.logger.error(error_msg)
-            return {"error": error_msg}
-        except httpx.HTTPError as e:
-            error_msg = f"SSE HTTP error: {e}"
-            self.logger.error(error_msg)
-            return {"error": error_msg}
-
-        self.logger.info(
-            f"SSE subscribe completed: {len(messages)} messages from topic '{topic}'"
-        )
-        return {"topic": topic, "message_count": len(messages), "messages": messages}
+async def _collect_events(response: httpx.Response, messages: list, limit: int) -> str:
+    remaining = MAX_SAMPLE_BYTES
+    pending = bytearray()
+    event = []
+    async for chunk in response.aiter_bytes():
+        pending.extend(chunk[:remaining])
+        remaining -= len(chunk)
+        lines = pending.split(b"\n")
+        pending = lines.pop()
+        for line in lines:
+            line = line.rstrip(b"\r")
+            if line.startswith(b"data:"):
+                event.append(line[5:].lstrip(b" ").decode(errors="replace"))
+            elif not line and event:
+                data = "\n".join(event)
+                event.clear()
+                if not data:
+                    continue
+                try:
+                    messages.append(json.loads(data))
+                except (ValueError, RecursionError):
+                    messages.append({"raw": data})
+                if len(messages) == limit:
+                    return "message_limit"
+        if remaining <= 0:
+            return "byte_limit"
+    return "stream_closed"

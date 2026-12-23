@@ -1,0 +1,109 @@
+name: Publish EMQX MCP Server
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emqx-mcp-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'emqx/emqx-mcp-server' && !github.event.release.prerelease
+    uses: ./.github/workflows/ci.yml
+
+  pypi:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/emqx-mcp-server/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: python-packages
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        if: github.ref_name != 'v0.2.0' # temp, remove after v0.2.0 tag is pushed
+
+  registry:
+    needs: pypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: mcp-registry
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: directory
+      - name: Check the published PyPI README for the registry ownership marker
+        run: |
+          version=$(jq -er '.version' server.json)
+          name=$(jq -er '.name' server.json)
+          for attempt in {1..12}; do
+            echo "Checking PyPI metadata (attempt $attempt of 12)"
+            if curl -fsS --max-time 10 "https://pypi.org/pypi/emqx-mcp-server/$version/json" |
+              jq -e --arg marker "mcp-name: $name" '.info.description | contains($marker)' >/dev/null; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Version or README marker unavailable on PyPI"
+          exit 1
+      - name: Verify the pinned publisher and publish the exact tested manifest
+        run: |
+          archive=mcp-publisher_linux_amd64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.1/$archive" -o "$archive"
+          echo "a06c9096dcb9727c13555b6be26c7effa707b01f06a4c561ba7a3635443cf2cc  $archive" | sha256sum --check
+          tar -xzf "$archive" mcp-publisher
+          ./mcp-publisher validate
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish
+      - name: Check the MCP.so configuration against the release
+        if: always()
+        run: |
+          cat listing.md >> "$GITHUB_STEP_SUMMARY"
+          version=$(jq -er '.version' server.json)
+          if ! curl -fsSL --max-time 15 --max-filesize 5000000 'https://mcp.so/servers/emqx-mcp-server?tab=config' -o listing.html; then
+            echo "::warning::Could not read the public MCP.so listing. See the directory artifact."
+          elif ! grep -Fq "emqx-mcp-server==$version" listing.html || ! grep -Fq 'uvx' listing.html; then
+            echo "::warning::Check the version in the MCP.so configuration tab against mcp-config.json. The public page may be cached."
+          fi
+
+  ghcr:
+    needs: pypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Derive version from the validated release
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/emqx/emqx-mcp-server:${{ env.VERSION }}
+          labels: |
+            org.opencontainers.image.version=${{ env.VERSION }}
+            org.opencontainers.image.revision=${{ github.sha }}
