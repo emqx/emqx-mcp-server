@@ -2,7 +2,12 @@
 
 <!-- mcp-name: io.github.emqx/emqx-mcp-server -->
 
-[PyPI](https://pypi.org/project/emqx-mcp-server/) · [MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.emqx%2Femqx-mcp-server) · [MCP.so](https://mcp.so/servers/emqx-mcp-server) · [GitHub](https://github.com/emqx/emqx-mcp-server)
+[![PyPI version](https://img.shields.io/pypi/v/emqx-mcp-server?label=PyPI)](https://pypi.org/project/emqx-mcp-server/)
+[![CI status on main](https://img.shields.io/github/actions/workflow/status/emqx/emqx-mcp-server/ci.yml?branch=main&label=CI)](https://github.com/emqx/emqx-mcp-server/actions/workflows/ci.yml?query=branch%3Amain)
+[![Supported Python versions](https://img.shields.io/pypi/pyversions/emqx-mcp-server?label=Python)](https://github.com/emqx/emqx-mcp-server/blob/main/pyproject.toml)
+[![Apache 2.0 license](https://img.shields.io/github/license/emqx/emqx-mcp-server?label=License)](https://github.com/emqx/emqx-mcp-server/blob/main/LICENSE)
+
+[MCP Registry](https://registry.modelcontextprotocol.io/?q=io.github.emqx%2Femqx-mcp-server) · [MCP.so](https://mcp.so/servers/emqx-mcp-server) · [GitHub](https://github.com/emqx/emqx-mcp-server)
 
 Diagnose MQTT delivery problems, inspect clients and check EMQX broker health over MCP.
 This local stdio server connects an MCP client to the management API of one self-hosted EMQX broker or compatible EMQX Cloud deployment. The five default tools read metadata. They never publish, disconnect clients or sample payloads.
