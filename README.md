@@ -1,3 +1,5 @@
+[![MseeP.ai Security Assessment Badge](https://mseep.net/pr/benniu-emqx-mcp-server-badge.png)](https://mseep.ai/app/benniu-emqx-mcp-server)
+
 # EMQX MCP Server
 
 <!-- mcp-name: io.github.emqx/emqx-mcp-server -->
